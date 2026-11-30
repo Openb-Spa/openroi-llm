@@ -107,8 +107,8 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 ## Acceptance criteria
 
 - [ ] ADR-010 (location), ADR-011 (`pytest`) and ADR-012 (HTTP client) are recorded in `/docs/Architecture.md`, each dependency in its own commit before it is used
-- [ ] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
-- [ ] The no-engine-import test exists and passes
+- [x] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
+- [x] The no-engine-import test exists and passes
 - [ ] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
 - [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429, 503, broken stream and timeout
 - [ ] The fake provider replays recordings byte for byte, injects faults per credential and logs every request
