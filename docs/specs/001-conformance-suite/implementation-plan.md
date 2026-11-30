@@ -108,7 +108,7 @@ Profiles for third-party gateways are not in this plan; they wait for Q-6.
 | Risk (think §7) | Steps |
 |---|---|
 | R1 False verdict on another gateway | 7 (evidence in the report); profiles for third parties deferred to Q-6 |
-| R2 Publishing reproductions of others' defects | Not covered by code: gated by Q-6 |
+| R2 Publishing a result against a third-party gateway | Not covered by code: gated by Q-6 |
 | R3 Secret or non-synthetic text in a recording | 2, 3, 4, 5 |
 | R4 Suite bends toward the engine | 1 (no-import test) |
 | R5 Flaky timing | 6, 8, 10 |
