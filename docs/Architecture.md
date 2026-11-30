@@ -76,6 +76,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-008 [2026-11-30] GitHub repository: `Openb-Spa/openroi-llm`.** Organization and name are settled. The license is still pending (P-1).
 - **ADR-009 [2026-11-30] English is the project's primary language.** Code, comments, specs, ADRs, documentation, commit messages and pull requests are written in English. Other languages may be added as translations; the English text prevails.
 - **ADR-010 [2026-11-30] The conformance suite lives in this repository, as its own package.** It sits under `conformance/` with its own `pyproject.toml` and is distributed as `openroi-llm-conformance`. It never imports the engine; a test enforces it. Wire recordings stay in `tests/fixtures/recorded/`. Reason: Constitution §1.17 gates call-path changes on the suite, so engine and suite changes are reviewed in one PR. The boundary keeps the package separable later. Closes P-11 for the suite; where the masking and hooks-compatibility packages live is decided with their specs.
+- **ADR-011 [2026-11-30] `pytest` is a runtime dependency of the conformance suite.** The suite's cases are pytest tests and its runner builds on pytest. Scope: the `openroi-llm-conformance` package only; the engine's core does not depend on it at runtime. License: MIT.
 
 ## 5. Pending decisions
 
@@ -101,4 +102,6 @@ P-11 was settled for the conformance suite by ADR-010.
 
 ## 6. Appendix — components and licenses
 
-No dependency approved yet.
+| Component | Used by | License | ADR |
+|---|---|---|---|
+| `pytest` | Conformance suite | MIT | ADR-011 |
