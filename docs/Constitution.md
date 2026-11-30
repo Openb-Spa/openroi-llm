@@ -2,7 +2,7 @@
 
 This document holds the inviolable rules of the project. Any agent — human or artificial — MUST read it before making a decision that changes code. The words MUST / NEVER follow RFC 2119. A task that would force a clause to be broken stops and is escalated to a human.
 
-**Draft 0.1 · 2026-11-30 · Owner: General Manager of Sistemas Openb SpA (Pablo Álvarez). Under review: not yet in force.** Until it is approved, a single rule applies: nobody writes code in this repository, whether person or agent. Once approved it becomes version 1.0.
+**Version 1.0 · 2026-11-30 · Owner: General Manager of Sistemas Openb SpA (Pablo Álvarez). In force: approved by the General Manager on 2026-11-30.**
 Changing this file requires a PR approved by the General Manager.
 
 ## 1. Inviolable principles
