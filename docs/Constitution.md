@@ -1,69 +1,69 @@
-# Constitución del proyecto — openroi-llm
+# Project Constitution — openroi-llm
 
-Este documento contiene las reglas inviolables del proyecto. Cualquier agente —humano o artificial— DEBE leerlo antes de tomar una decisión que modifique código. Las palabras MUST / NEVER siguen RFC 2119. Una tarea que obligue a violar una cláusula se detiene y se escala al humano.
+This document holds the inviolable rules of the project. Any agent — human or artificial — MUST read it before making a decision that changes code. The words MUST / NEVER follow RFC 2119. A task that would force a clause to be broken stops and is escalated to a human.
 
-**Borrador 0.1 · 2026-11-30 · Responsable: Gerente General de Sistemas Openb SpA (Pablo Álvarez). En revisión: todavía no rige.** Mientras no esté aprobado vale una sola regla: nadie escribe código en este repositorio, sea persona o agente. Al aprobarse pasa a ser la versión 1.0.
-Cambiar este archivo requiere PR aprobado por el Gerente General.
+**Draft 0.1 · 2026-11-30 · Owner: General Manager of Sistemas Openb SpA (Pablo Álvarez). Under review: not yet in force.** Until it is approved, a single rule applies: nobody writes code in this repository, whether person or agent. Once approved it becomes version 1.0.
+Changing this file requires a PR approved by the General Manager.
 
-## 1. Principios inviolables
+## 1. Inviolable principles
 
-**Proceso**
+**Process**
 
-1. NEVER modificar `main` directamente. Todo cambio entra por PR desde una rama `feat/`, `fix/` o `refactor/`, con aprobación humana registrada.
-2. MUST ejecutar la suite de pruebas completa antes de declarar una tarea terminada. Si no existen pruebas para lo afectado, se crean primero.
-3. NEVER borrar archivos ni specs sin confirmación explícita de una persona. Las specs se archivan, no se borran (PAD §7).
+1. NEVER modify `main` directly. Every change enters through a PR from a `feat/`, `fix/` or `refactor/` branch, with a recorded human approval.
+2. MUST run the full test suite before declaring a task finished. If no tests exist for what is affected, they are written first.
+3. NEVER delete files or specs without explicit confirmation from a person. Specs are archived, not deleted (PAD §7).
 
-**Dependencias y procedencia**
+**Dependencies and provenance**
 
-4. **Sin producto base.** NEVER depender, en ejecución, de otro gateway, de una biblioteca de traducción entre proveedores ni de los SDK de los proveedores. El motor habla HTTP directo con cada proveedor (ADR-002).
-5. El núcleo usa solo infraestructura genérica: un servidor ASGI, un cliente HTTP y lo mínimo más. NEVER agregar una dependencia sin un ADR en `/docs/Architecture.md`. La dependencia se aprueba en un commit separado, anterior al que la usa.
-6. NEVER depender de productos cerrados de Openb, como OpenROI. La dependencia va en un solo sentido: esos productos consumen el motor.
-7. **Procedencia.** NEVER copiar código de otro proyecto sin un ADR que registre origen, licencia y atribución. NEVER código bajo licencia comercial o no permisiva. Otros proyectos se pueden leer como referencia.
+4. **No base product.** NEVER depend, at runtime, on another gateway, on a provider-translation library, or on the providers' SDKs. The engine speaks HTTP directly to each provider (ADR-002).
+5. The core uses only generic infrastructure: an ASGI server, an HTTP client, and the minimum beyond that. NEVER add a dependency without an ADR in `/docs/Architecture.md`. The dependency is approved in a separate commit, before the commit that uses it.
+6. NEVER depend on closed Openb products, such as OpenROI. The dependency runs one way only: those products consume the engine.
+7. **Provenance.** NEVER copy code from another project without an ADR that records origin, license and attribution. NEVER code under a commercial or non-permissive license. Other projects may be read as reference.
 
-**Datos y secretos**
+**Data and secrets**
 
-8. **Solo metadatos.** NEVER escribir prompts, respuestas ni contenido de herramientas en logs, trazas, métricas, mensajes de error ni eventos, en ningún nivel de log.
-9. NEVER exponer secretos en código, configuración versionada, logs, eventos ni respuestas del agente. La clave de proveedor llega por llamada, desde un punto de extensión.
-10. NEVER tomar credenciales ni destino del proveedor del cuerpo de la solicitud del cliente.
-11. NEVER enviar telemetría hacia afuera. El motor no llama a ningún servicio que el operador no haya configurado.
+8. **Metadata only.** NEVER write prompts, responses or tool content to logs, traces, metrics, error messages or events, at any log level.
+9. NEVER expose secrets in code, versioned configuration, logs, events or agent responses. The provider key arrives per call, from an extension point.
+10. NEVER take provider credentials or the provider destination from the body of the client's request.
+11. NEVER send telemetry outward. The engine calls no service that the operator has not configured.
 
-**Aislamiento**
+**Isolation**
 
-12. **Aislamiento por tenant.** NEVER estado compartido entre tenants en el camino de la llamada. Credenciales, salud, pausas, límites y cachés llevan tenant y credencial en su clave.
+12. **Tenant isolation.** NEVER share state between tenants on the call path. Credentials, health, cooldowns, limits and caches carry tenant and credential in their key.
 
-**Comportamiento del motor**
+**Engine behavior**
 
-13. Cada punto de extensión MUST declarar si falla abierto o cerrado y su presupuesto de tiempo. NEVER un paso falla abierto sin que quede en el evento de la llamada.
-14. NEVER exigir base de datos, consola ni servicio externo para arrancar el núcleo.
-15. MUST publicar y medir el presupuesto de sobrecarga del motor (p95), con todos los pasos activos. El número lo fija un ADR.
-16. El núcleo NEVER enmascara ni interpreta el contenido. El enmascaramiento es un paquete aparte que se conecta por los puntos de extensión (ADR-004).
+13. Every extension point MUST declare whether it fails open or closed, and its time budget. NEVER does a step fail open without it being recorded in the call event.
+14. NEVER require a database, a console or an external service to start the core.
+15. MUST publish and measure the engine's overhead budget (p95), with every step active. The number is set by an ADR.
+16. The core NEVER masks or interprets content. Masking is a separate package that connects through the extension points (ADR-004).
 
-**Verificación**
+**Verification**
 
-17. MUST pasar la suite de conformidad antes de fusionar un cambio en el camino de la llamada: aislamiento entre tenants, conteo de uso y fallas declaradas.
-18. NEVER probar con datos reales de clientes ni de producción. Las pruebas usan grabaciones del cable hechas con prompt sintético, y datos sintéticos.
+17. MUST pass the conformance suite before merging a change on the call path: tenant isolation, usage counting and declared failures.
+18. NEVER test with real customer or production data. Tests use wire recordings made with synthetic prompts, and synthetic data.
 
-**Publicación y gobierno**
+**Publishing and governance**
 
-19. NEVER publicar un artefacto (paquete, imagen) sin ADR. MUST mantener el lock con hashes, las actions fijadas por SHA y las etiquetas firmadas.
-20. Todo cambio en `/docs/` o en los adaptadores raíz MUST llevar la aprobación de un mantenedor de Openb. Es el complemento que PAD §10.2 pide para un repositorio que recibe contribuciones de terceros.
+19. NEVER publish an artifact (package, image) without an ADR. MUST keep the lock file with hashes, actions pinned by SHA, and signed tags.
+20. Every change under `/docs/` or to the root adapters MUST carry the approval of an Openb maintainer. This is the complement PAD §10.2 asks for in a repository that receives third-party contributions.
 
-## 2. Convenciones obligatorias
+## 2. Mandatory conventions
 
-- **Lenguaje:** Python 3.12 o superior.
-- **Linter / formatter:** `ruff` (lint y format), configurado en `pyproject.toml`. `mypy --strict` en todo el paquete.
-- **Pruebas:** `pytest`. Cobertura mínima: 80 % en el núcleo.
-- **Grabaciones del cable:** viven en `tests/fixtures/recorded/`. Cada una anota proveedor, modelo, fecha y caso. Antes de entrar al repositorio se revisa que no traigan claves, cabeceras de autenticación ni texto que no sea sintético.
-- **Idioma:** identificadores y comentarios de código en inglés. Specs y ADR en español. README, guía de uso y mensajes de error en español e inglés.
-- **Commits:** formato PAD `[NNN-slug] verbo imperativo qué cambió`, con lista de archivos por tipo (código, tests, docs). Un commit por paso del plan.
-- **Contratos versionados:** los puntos de extensión, la interfaz de adaptador y el evento por llamada llevan número de versión. Un cambio incompatible sube la versión mayor y exige ADR.
+- **Language:** English is the project's primary language (ADR-009). Identifiers, comments, specs, ADRs, documentation, commit messages and pull requests are written in English. Other languages may be added as translations; the English text prevails.
+- **Programming language:** Python 3.12 or later.
+- **Linter / formatter:** `ruff` (lint and format), configured in `pyproject.toml`. `mypy --strict` across the whole package.
+- **Tests:** `pytest`. Minimum coverage: 80% in the core.
+- **Wire recordings:** they live in `tests/fixtures/recorded/`. Each one notes provider, model, date and case. Before entering the repository they are reviewed to make sure they carry no keys, no authentication headers, and no text that is not synthetic.
+- **Commits:** PAD format `[NNN-slug] imperative verb + what changed`, with a list of files by type (code, tests, docs). One commit per plan step.
+- **Versioned contracts:** the extension points, the adapter interface and the per-call event carry a version number. An incompatible change bumps the major version and requires an ADR.
 
-## 3. Restricciones políticas
+## 3. Policy restrictions
 
-- **Licencia del proyecto:** por decidir (Architecture §5, P-1).
-- **Terceros:** NEVER incorporar componentes con licencia copyleft fuerte (GPL/AGPL) en lo distribuible. Las licencias de las dependencias se listan en `Architecture.md` §6.
-- **Datos personales:** el repositorio NEVER contiene datos personales reales, ni en pruebas ni en ejemplos.
-- **Repositorio público:** NEVER subir secretos, datos de ambientes de Openb ni documentos internos.
-- **Seguridad:** antes de la primera versión etiquetada MUST existir `SECURITY.md` con un canal de reporte.
-- **Despliegue:** el proyecto no opera ambientes. Cada producto que adopte el motor lo decide por su cuenta.
-- **Auditoría:** cada cambio de comportamiento observable se registra en el PR con su spec actualizada (commit acoplado, PAD §5).
+- **Project license:** to be decided (Architecture §5, P-1).
+- **Third parties:** NEVER include components under a strong copyleft license (GPL/AGPL) in what is distributed. Dependency licenses are listed in `Architecture.md` §6.
+- **Personal data:** the repository NEVER contains real personal data, in tests or in examples.
+- **Public repository:** NEVER push secrets, data from Openb environments, or internal documents.
+- **Security:** before the first tagged version there MUST be a `SECURITY.md` with a reporting channel.
+- **Deployment:** the project operates no environments. Each product that adopts the engine decides so on its own.
+- **Audit:** every change in observable behavior is recorded in the PR together with its updated spec (coupled commit, PAD §5).

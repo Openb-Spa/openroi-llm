@@ -6,4 +6,4 @@ Before any task, read and respect as hard rules:
 
 For specific tasks, also consult the relevant spec at /docs/specs/NNN-slug/spec.md
 and the index at /docs/specs/README.md (status of each spec).
-Only specs with status "Aprobada" may be executed. Others: Think/Plan only.
+Only specs with status "Approved" may be executed. Others: Think/Plan only.
