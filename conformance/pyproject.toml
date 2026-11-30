@@ -1,0 +1,50 @@
+# License: not declared yet. The project license is a pending decision
+# (docs/Architecture.md, section 5, P-1); the `license` field is added with it.
+
+[build-system]
+requires = ["flit_core>=3.11,<5"]
+build-backend = "flit_core.buildapi"
+
+[project]
+name = "openroi-llm-conformance"
+version = "0.1.0.dev0"
+description = "Conformance suite for OpenAI-compatible LLM gateways: tenant isolation, usage counting and declared failures."
+requires-python = ">=3.12"
+dependencies = [
+    "pytest",  # ADR-011
+    "httpx",   # ADR-012
+]
+
+[dependency-groups]
+dev = [
+    "ruff",        # ADR-015
+    "mypy",        # ADR-015
+    "pytest-cov",  # ADR-015
+]
+
+[tool.flit.module]
+name = "openroi_llm_conformance"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--strict-config", "--cov", "--cov-report=term-missing"]
+
+[tool.coverage.run]
+source = ["openroi_llm_conformance"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
