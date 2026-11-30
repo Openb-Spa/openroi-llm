@@ -77,6 +77,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-009 [2026-11-30] English is the project's primary language.** Code, comments, specs, ADRs, documentation, commit messages and pull requests are written in English. Other languages may be added as translations; the English text prevails.
 - **ADR-010 [2026-11-30] The conformance suite lives in this repository, as its own package.** It sits under `conformance/` with its own `pyproject.toml` and is distributed as `openroi-llm-conformance`. It never imports the engine; a test enforces it. Wire recordings stay in `tests/fixtures/recorded/`. Reason: Constitution §1.17 gates call-path changes on the suite, so engine and suite changes are reviewed in one PR. The boundary keeps the package separable later. Closes P-11 for the suite; where the masking and hooks-compatibility packages live is decided with their specs.
 - **ADR-011 [2026-11-30] `pytest` is a runtime dependency of the conformance suite.** The suite's cases are pytest tests and its runner builds on pytest. Scope: the `openroi-llm-conformance` package only; the engine's core does not depend on it at runtime. License: MIT.
+- **ADR-012 [2026-11-30] `httpx` is the HTTP client of the conformance suite.** Used by the suite as client of the gateway under test and by the recorder, which calls providers over plain HTTP (ADR-002). It supports HTTP streaming, which the SSE cases need. Decided in spec 001; the engine's HTTP client (P-5) reuses this choice unless its own ADR records a reason not to. License: BSD-3-Clause.
 
 ## 5. Pending decisions
 
@@ -87,7 +88,7 @@ These are not ADRs yet.
 | P-1 | Project license | Apache 2.0, to be confirmed |
 | P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
 | P-3 | Schema of the per-call event | The project's own, and generic |
-| P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase |
+| P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase. The HTTP client is settled by ADR-012 for the conformance suite |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
 | P-8 | Engine overhead budget (p95) | No proposal yet |
@@ -105,3 +106,4 @@ P-11 was settled for the conformance suite by ADR-010.
 | Component | Used by | License | ADR |
 |---|---|---|---|
 | `pytest` | Conformance suite | MIT | ADR-011 |
+| `httpx` | Conformance suite | BSD-3-Clause | ADR-012 |
