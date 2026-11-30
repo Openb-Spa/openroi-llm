@@ -22,15 +22,24 @@ This spec defines that suite. It serves two readers: this project, for which it 
 
 ## Contracts
 
-All four contracts carry a version number (Constitution §2, versioned contracts). An incompatible change bumps the major version.
+All five contracts carry a version number (Constitution §2, versioned contracts). An incompatible change bumps the major version.
 
 ### Wire recording, format 1
 
 One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`.
 
-- `meta`: `format_version`, `provider`, `upstream_model`, `recorded_at` (date), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand).
-- `request`: `method`, `path`, `body`, and the headers on the allowlist. Never authentication headers.
-- `response`: `status`, the headers on the allowlist, and either `body` or `events` (the ordered streaming events, exactly as received).
+- `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and they are the three parts of the file's path.
+- `request`: `method` (`GET` or `POST`), `path`, `headers` and `body`. `body` is the JSON value that was sent, or `null` for a request without one.
+- `response`: `status`, `headers`, and exactly one of `body` or `events`. `body` is the JSON value received. `events` is the ordered list of streaming events, each one a string with the raw text of one server-sent event, terminator included, so that joining the strings gives the stream exactly as received.
+- `headers` is an object from header name to value. Names are lowercase. The request allowlist is `accept` and `content-type`; the response allowlist is `content-type` and `retry-after`. Authentication headers are never recorded.
+
+Every field is required, and an unknown field is an error. The loader names the file and the field in its error, and never quotes a value from the file.
+
+### Prompt catalog, version 1
+
+`prompts/catalog.toml`, shipped inside the package. Each prompt has a stable id, a kind and a description. A `chat` prompt fixes the request's `messages` and, optionally, its `tools`; an `embeddings` prompt fixes its `input`; the `none` prompt is for requests without a body, such as listing models. A prompt that a recording uses is never edited: a change is a new id.
+
+A recording's request must carry exactly the text of its `prompt_id`. Besides `messages`, `tools` and `input`, a request body may hold only parameters from a short allowlist that cannot carry free text (numbers, booleans and fixed words), and its `model` must equal `upstream_model`.
 
 ### Target profile, version 1
 
@@ -51,7 +60,7 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 3. **Case selection.** The fake provider picks a recording by the upstream model name.
 4. **Tenant identification.** Each tenant's upstream credentials are distinct synthetic values; the fake provider identifies the tenant by the credential it receives.
 5. **Synthetic prompts only.** The recorder accepts prompts only from the catalog versioned in the repository.
-6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern, headers only from the allowlist, `prompt_id` in the catalog, metadata complete) and a human review by an Openb maintainer in the PR that adds or changes it.
+6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern, headers only from the allowlist, `prompt_id` in the catalog, request text equal to the catalog's, metadata complete, file at the path its metadata names) and a human review by an Openb maintainer in the PR that adds or changes it.
 7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one.
 8. **Neutrality.** The suite never imports any part of the engine. A test enforces it.
 9. **Every case can fail.** Each case is proven, in the suite's own tests, to fail against a deliberately broken toy gateway and to pass against a correct one.
@@ -106,7 +115,7 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 
 ## Acceptance criteria
 
-- [ ] ADR-010 (location), ADR-011 (`pytest`) and ADR-012 (HTTP client) are recorded in `/docs/Architecture.md`, each dependency in its own commit before it is used
+- [x] ADR-010 (location), ADR-011 (`pytest`) and ADR-012 (HTTP client) are recorded in `/docs/Architecture.md`, each dependency in its own commit before it is used
 - [x] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
 - [x] The no-engine-import test exists and passes
 - [ ] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`

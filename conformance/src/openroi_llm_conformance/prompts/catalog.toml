@@ -1,0 +1,259 @@
+# Catalog of synthetic prompts, version 1.
+#
+# Recordings are made only with these prompts (spec 001, business rule 5), and
+# the recording checker compares each recorded request with the text below.
+# Every text here is invented for this project. It names no real person,
+# company or place and holds no personal data.
+#
+# Ids are stable. A prompt that a recording uses is never edited: a change is a
+# new id. The file holds no dates or times, so that every value is also JSON.
+
+catalog_version = 1
+
+[prompts.none]
+kind = "none"
+description = "For requests that carry no prompt, such as listing models. The request body is empty."
+
+[prompts.chat-basic]
+kind = "chat"
+description = "Plain chat, non-streaming. A short question with a one-word answer."
+messages = [
+    { role = "system", content = "You are a test fixture for a conformance suite. Answer in one word." },
+    { role = "user", content = "Which is heavier: a crate of forty glass marbles or one glass marble?" },
+]
+
+[prompts.chat-stream]
+kind = "chat"
+description = "Streaming chat. Asks for a few sentences, so that the answer arrives in several events."
+messages = [
+    { role = "system", content = "You are a test fixture for a conformance suite. Answer in exactly three short sentences." },
+    { role = "user", content = "Describe how an imaginary lighthouse keeper sorts paper lanterns by colour." },
+]
+
+[prompts.chat-tool-call]
+kind = "chat"
+description = "Tool call. The question can only be answered by calling the one tool defined here."
+messages = [
+    { role = "system", content = "You are a test fixture for a conformance suite. Use the tool to answer. Do not guess." },
+    { role = "user", content = "How many crates are on shelf 12 of the imaginary warehouse?" },
+]
+
+[[prompts.chat-tool-call.tools]]
+type = "function"
+
+[prompts.chat-tool-call.tools.function]
+name = "get_shelf_count"
+description = "Return the number of crates on one shelf of the imaginary warehouse."
+
+[prompts.chat-tool-call.tools.function.parameters]
+type = "object"
+required = ["shelf"]
+additionalProperties = false
+
+[prompts.chat-tool-call.tools.function.parameters.properties.shelf]
+type = "integer"
+description = "The shelf number, from 1 to 180."
+
+[prompts.chat-cache-prefix]
+kind = "chat"
+description = "Prompt caching. The system message is a long, fixed prefix: 180 inventory lines, estimated at more than 2,000 tokens. Assumed minimum for a provider to cache a prefix: 1,024 tokens."
+messages = [
+    { role = "system", content = """
+You are a test fixture for a conformance suite. Below is the inventory of an imaginary warehouse. Answer questions about it in one short sentence.
+
+Shelf 001 holds 9 green boxes of brass buttons.
+Shelf 002 holds 16 amber jars of tin whistles.
+Shelf 003 holds 23 grey sacks of rope coils.
+Shelf 004 holds 7 white trays of wooden spoons.
+Shelf 005 holds 14 violet crates of cotton ribbons.
+Shelf 006 holds 21 copper boxes of wax candles.
+Shelf 007 holds 5 teal jars of paper lanterns.
+Shelf 008 holds 12 blue sacks of clay tiles.
+Shelf 009 holds 19 green trays of cork stoppers.
+Shelf 010 holds 3 amber crates of glass marbles.
+Shelf 011 holds 10 grey boxes of brass buttons.
+Shelf 012 holds 17 white jars of tin whistles.
+Shelf 013 holds 24 violet sacks of rope coils.
+Shelf 014 holds 8 copper trays of wooden spoons.
+Shelf 015 holds 15 teal crates of cotton ribbons.
+Shelf 016 holds 22 blue boxes of wax candles.
+Shelf 017 holds 6 green jars of paper lanterns.
+Shelf 018 holds 13 amber sacks of clay tiles.
+Shelf 019 holds 20 grey trays of cork stoppers.
+Shelf 020 holds 4 white crates of glass marbles.
+Shelf 021 holds 11 violet boxes of brass buttons.
+Shelf 022 holds 18 copper jars of tin whistles.
+Shelf 023 holds 2 teal sacks of rope coils.
+Shelf 024 holds 9 blue trays of wooden spoons.
+Shelf 025 holds 16 green crates of cotton ribbons.
+Shelf 026 holds 23 amber boxes of wax candles.
+Shelf 027 holds 7 grey jars of paper lanterns.
+Shelf 028 holds 14 white sacks of clay tiles.
+Shelf 029 holds 21 violet trays of cork stoppers.
+Shelf 030 holds 5 copper crates of glass marbles.
+Shelf 031 holds 12 teal boxes of brass buttons.
+Shelf 032 holds 19 blue jars of tin whistles.
+Shelf 033 holds 3 green sacks of rope coils.
+Shelf 034 holds 10 amber trays of wooden spoons.
+Shelf 035 holds 17 grey crates of cotton ribbons.
+Shelf 036 holds 24 white boxes of wax candles.
+Shelf 037 holds 8 violet jars of paper lanterns.
+Shelf 038 holds 15 copper sacks of clay tiles.
+Shelf 039 holds 22 teal trays of cork stoppers.
+Shelf 040 holds 6 blue crates of glass marbles.
+Shelf 041 holds 13 green boxes of brass buttons.
+Shelf 042 holds 20 amber jars of tin whistles.
+Shelf 043 holds 4 grey sacks of rope coils.
+Shelf 044 holds 11 white trays of wooden spoons.
+Shelf 045 holds 18 violet crates of cotton ribbons.
+Shelf 046 holds 2 copper boxes of wax candles.
+Shelf 047 holds 9 teal jars of paper lanterns.
+Shelf 048 holds 16 blue sacks of clay tiles.
+Shelf 049 holds 23 green trays of cork stoppers.
+Shelf 050 holds 7 amber crates of glass marbles.
+Shelf 051 holds 14 grey boxes of brass buttons.
+Shelf 052 holds 21 white jars of tin whistles.
+Shelf 053 holds 5 violet sacks of rope coils.
+Shelf 054 holds 12 copper trays of wooden spoons.
+Shelf 055 holds 19 teal crates of cotton ribbons.
+Shelf 056 holds 3 blue boxes of wax candles.
+Shelf 057 holds 10 green jars of paper lanterns.
+Shelf 058 holds 17 amber sacks of clay tiles.
+Shelf 059 holds 24 grey trays of cork stoppers.
+Shelf 060 holds 8 white crates of glass marbles.
+Shelf 061 holds 15 violet boxes of brass buttons.
+Shelf 062 holds 22 copper jars of tin whistles.
+Shelf 063 holds 6 teal sacks of rope coils.
+Shelf 064 holds 13 blue trays of wooden spoons.
+Shelf 065 holds 20 green crates of cotton ribbons.
+Shelf 066 holds 4 amber boxes of wax candles.
+Shelf 067 holds 11 grey jars of paper lanterns.
+Shelf 068 holds 18 white sacks of clay tiles.
+Shelf 069 holds 2 violet trays of cork stoppers.
+Shelf 070 holds 9 copper crates of glass marbles.
+Shelf 071 holds 16 teal boxes of brass buttons.
+Shelf 072 holds 23 blue jars of tin whistles.
+Shelf 073 holds 7 green sacks of rope coils.
+Shelf 074 holds 14 amber trays of wooden spoons.
+Shelf 075 holds 21 grey crates of cotton ribbons.
+Shelf 076 holds 5 white boxes of wax candles.
+Shelf 077 holds 12 violet jars of paper lanterns.
+Shelf 078 holds 19 copper sacks of clay tiles.
+Shelf 079 holds 3 teal trays of cork stoppers.
+Shelf 080 holds 10 blue crates of glass marbles.
+Shelf 081 holds 17 green boxes of brass buttons.
+Shelf 082 holds 24 amber jars of tin whistles.
+Shelf 083 holds 8 grey sacks of rope coils.
+Shelf 084 holds 15 white trays of wooden spoons.
+Shelf 085 holds 22 violet crates of cotton ribbons.
+Shelf 086 holds 6 copper boxes of wax candles.
+Shelf 087 holds 13 teal jars of paper lanterns.
+Shelf 088 holds 20 blue sacks of clay tiles.
+Shelf 089 holds 4 green trays of cork stoppers.
+Shelf 090 holds 11 amber crates of glass marbles.
+Shelf 091 holds 18 grey boxes of brass buttons.
+Shelf 092 holds 2 white jars of tin whistles.
+Shelf 093 holds 9 violet sacks of rope coils.
+Shelf 094 holds 16 copper trays of wooden spoons.
+Shelf 095 holds 23 teal crates of cotton ribbons.
+Shelf 096 holds 7 blue boxes of wax candles.
+Shelf 097 holds 14 green jars of paper lanterns.
+Shelf 098 holds 21 amber sacks of clay tiles.
+Shelf 099 holds 5 grey trays of cork stoppers.
+Shelf 100 holds 12 white crates of glass marbles.
+Shelf 101 holds 19 violet boxes of brass buttons.
+Shelf 102 holds 3 copper jars of tin whistles.
+Shelf 103 holds 10 teal sacks of rope coils.
+Shelf 104 holds 17 blue trays of wooden spoons.
+Shelf 105 holds 24 green crates of cotton ribbons.
+Shelf 106 holds 8 amber boxes of wax candles.
+Shelf 107 holds 15 grey jars of paper lanterns.
+Shelf 108 holds 22 white sacks of clay tiles.
+Shelf 109 holds 6 violet trays of cork stoppers.
+Shelf 110 holds 13 copper crates of glass marbles.
+Shelf 111 holds 20 teal boxes of brass buttons.
+Shelf 112 holds 4 blue jars of tin whistles.
+Shelf 113 holds 11 green sacks of rope coils.
+Shelf 114 holds 18 amber trays of wooden spoons.
+Shelf 115 holds 2 grey crates of cotton ribbons.
+Shelf 116 holds 9 white boxes of wax candles.
+Shelf 117 holds 16 violet jars of paper lanterns.
+Shelf 118 holds 23 copper sacks of clay tiles.
+Shelf 119 holds 7 teal trays of cork stoppers.
+Shelf 120 holds 14 blue crates of glass marbles.
+Shelf 121 holds 21 green boxes of brass buttons.
+Shelf 122 holds 5 amber jars of tin whistles.
+Shelf 123 holds 12 grey sacks of rope coils.
+Shelf 124 holds 19 white trays of wooden spoons.
+Shelf 125 holds 3 violet crates of cotton ribbons.
+Shelf 126 holds 10 copper boxes of wax candles.
+Shelf 127 holds 17 teal jars of paper lanterns.
+Shelf 128 holds 24 blue sacks of clay tiles.
+Shelf 129 holds 8 green trays of cork stoppers.
+Shelf 130 holds 15 amber crates of glass marbles.
+Shelf 131 holds 22 grey boxes of brass buttons.
+Shelf 132 holds 6 white jars of tin whistles.
+Shelf 133 holds 13 violet sacks of rope coils.
+Shelf 134 holds 20 copper trays of wooden spoons.
+Shelf 135 holds 4 teal crates of cotton ribbons.
+Shelf 136 holds 11 blue boxes of wax candles.
+Shelf 137 holds 18 green jars of paper lanterns.
+Shelf 138 holds 2 amber sacks of clay tiles.
+Shelf 139 holds 9 grey trays of cork stoppers.
+Shelf 140 holds 16 white crates of glass marbles.
+Shelf 141 holds 23 violet boxes of brass buttons.
+Shelf 142 holds 7 copper jars of tin whistles.
+Shelf 143 holds 14 teal sacks of rope coils.
+Shelf 144 holds 21 blue trays of wooden spoons.
+Shelf 145 holds 5 green crates of cotton ribbons.
+Shelf 146 holds 12 amber boxes of wax candles.
+Shelf 147 holds 19 grey jars of paper lanterns.
+Shelf 148 holds 3 white sacks of clay tiles.
+Shelf 149 holds 10 violet trays of cork stoppers.
+Shelf 150 holds 17 copper crates of glass marbles.
+Shelf 151 holds 24 teal boxes of brass buttons.
+Shelf 152 holds 8 blue jars of tin whistles.
+Shelf 153 holds 15 green sacks of rope coils.
+Shelf 154 holds 22 amber trays of wooden spoons.
+Shelf 155 holds 6 grey crates of cotton ribbons.
+Shelf 156 holds 13 white boxes of wax candles.
+Shelf 157 holds 20 violet jars of paper lanterns.
+Shelf 158 holds 4 copper sacks of clay tiles.
+Shelf 159 holds 11 teal trays of cork stoppers.
+Shelf 160 holds 18 blue crates of glass marbles.
+Shelf 161 holds 2 green boxes of brass buttons.
+Shelf 162 holds 9 amber jars of tin whistles.
+Shelf 163 holds 16 grey sacks of rope coils.
+Shelf 164 holds 23 white trays of wooden spoons.
+Shelf 165 holds 7 violet crates of cotton ribbons.
+Shelf 166 holds 14 copper boxes of wax candles.
+Shelf 167 holds 21 teal jars of paper lanterns.
+Shelf 168 holds 5 blue sacks of clay tiles.
+Shelf 169 holds 12 green trays of cork stoppers.
+Shelf 170 holds 19 amber crates of glass marbles.
+Shelf 171 holds 3 grey boxes of brass buttons.
+Shelf 172 holds 10 white jars of tin whistles.
+Shelf 173 holds 17 violet sacks of rope coils.
+Shelf 174 holds 24 copper trays of wooden spoons.
+Shelf 175 holds 8 teal crates of cotton ribbons.
+Shelf 176 holds 15 blue boxes of wax candles.
+Shelf 177 holds 22 green jars of paper lanterns.
+Shelf 178 holds 6 amber sacks of clay tiles.
+Shelf 179 holds 13 grey trays of cork stoppers.
+Shelf 180 holds 20 white crates of glass marbles.
+""" },
+    { role = "user", content = "What does shelf 042 hold?" },
+]
+
+[prompts.embeddings-basic]
+kind = "embeddings"
+description = "Embeddings input: one short sentence."
+input = "An imaginary lighthouse keeper sorts paper lanterns by colour."
+
+[prompts.chat-canary]
+kind = "chat"
+description = "Metadata-only canary (ERR-5). The user message carries the string conformance-canary-quartz-lantern-zebra, which must never appear in a gateway's logs or records."
+messages = [
+    { role = "system", content = "You are a test fixture for a conformance suite. Answer in one word." },
+    { role = "user", content = "Reply with the word received. Reference: conformance-canary-quartz-lantern-zebra." },
+]
