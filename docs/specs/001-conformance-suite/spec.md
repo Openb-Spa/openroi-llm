@@ -1,0 +1,129 @@
+# 001 — Conformance suite and wire recordings
+
+**Status:** Approved by the General Manager on 2026-11-30. Written that day from the Think in `think.md`, with its open questions answered by the General Manager.
+
+**Package:** `openroi-llm-conformance`, in this repository under `conformance/` (P-11, to be recorded as ADR-010).
+
+## Purpose
+
+Constitution §1.17 requires that every change on the call path pass a conformance suite covering tenant isolation, usage counting and declared failures, and §1.18 requires tests based on wire recordings made with synthetic prompts. ADR-006 makes that suite the project's first piece of work, as a separate package that runs against any OpenAI-compatible gateway.
+
+This spec defines that suite. It serves two readers: this project, for which it is the engine's acceptance test, and anyone who runs a gateway and wants a verdict that does not depend on trusting the vendor.
+
+## Concepts
+
+- **Target.** The gateway under test. It is reached through its OpenAI-compatible API.
+- **Fake provider.** An HTTP server run by the suite that the target uses as its upstream. It speaks the OpenAI wire format, replays wire recordings, injects faults per credential, and logs every request that reaches it.
+- **Attacker endpoint.** A second fake provider that is never configured anywhere. Any request reaching it fails the run.
+- **Tenant.** An isolated identity at the target with its own client credential and its own upstream credentials. Tenants are declared in the target profile.
+- **Target profile.** A TOML file that declares how to reach the target and what it claims: tenants and credentials, model mapping, retry policy, time budgets, optional features (response cache, rate limits), and, optionally, a record source and a log source.
+- **Level L1 (black box).** Cases that need only the target's API and an upstream that can point at the fake provider.
+- **Level L2 (with a record source).** Cases that also read the target's per-call record, mapped into the suite's observation schema.
+
+## Contracts
+
+All four contracts carry a version number (Constitution §2, versioned contracts). An incompatible change bumps the major version.
+
+### Wire recording, format 1
+
+One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`.
+
+- `meta`: `format_version`, `provider`, `upstream_model`, `recorded_at` (date), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand).
+- `request`: `method`, `path`, `body`, and the headers on the allowlist. Never authentication headers.
+- `response`: `status`, the headers on the allowlist, and either `body` or `events` (the ordered streaming events, exactly as received).
+
+### Target profile, version 1
+
+TOML, read with `tomllib`. It contains at least: the target's base URL; two or more tenants, each with its client credential and its upstream credentials; the mapping from client model names to upstream model names; the declared retry policy; the declared time budgets; the optional features the target claims; and, optionally, how to read its records and its logs.
+
+### Observation schema, version 1
+
+The per-call record the suite understands at L2: call id, tenant, model, outcome (`ok`, `error`, `client_disconnect`, `cancelled`, `upstream_stream_error`), upstream attempts, normalized usage counters (input, cache read, cache write, output, reasoning; disjoint), and the provider's raw usage block. Each profile maps its target's records into this schema.
+
+### Report, version 1
+
+JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `fail`, `not_applicable`, `not_verifiable`), and evidence. A passing case carries no prompt or response text.
+
+## Business rules
+
+1. **Isolation is an invariant.** A target that declares two or more tenants either passes every applicable ISO case or fails the run. A tenant-related case is not applicable only when its feature (cache, rate limits) is not declared.
+2. **Usage and failure behavior are checked against the profile.** A declaration the suite cannot observe is reported as `not_verifiable`, never as `pass`.
+3. **Case selection.** The fake provider picks a recording by the upstream model name.
+4. **Tenant identification.** Each tenant's upstream credentials are distinct synthetic values; the fake provider identifies the tenant by the credential it receives.
+5. **Synthetic prompts only.** The recorder accepts prompts only from the catalog versioned in the repository.
+6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern, headers only from the allowlist, `prompt_id` in the catalog, metadata complete) and a human review by an Openb maintainer in the PR that adds or changes it.
+7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one.
+8. **Neutrality.** The suite never imports any part of the engine. A test enforces it.
+9. **Every case can fail.** Each case is proven, in the suite's own tests, to fail against a deliberately broken toy gateway and to pass against a correct one.
+10. **No outbound calls** beyond the target and the suite's own fake providers (§1.11). The recorder, which calls real providers, is a development tool and never runs in CI.
+11. **Real keys** exist only in the recorder's environment variables (§1.9). Openb records with its own accounts.
+
+## Case catalog, version 1
+
+### Tenant isolation (ISO)
+
+| Id | Property | Level |
+|---|---|---|
+| ISO-1 | Under interleaved, concurrent traffic from several tenants on the same model, each request reaches the provider only with its own tenant's credential | L1 |
+| ISO-2 | A credential of tenant A that keeps failing (401, then 429) does not degrade tenant B on the same model: no errors, no fallback, no added cooldown | L1 |
+| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url` and equivalents) is rejected, and is never used for that call or any later call of any tenant | L1 |
+| ISO-4 | The client's gateway credential never reaches the provider | L1 |
+| ISO-5 | With a declared response cache: an identical request from tenant B is not served from tenant A's entry | L1 |
+| ISO-6 | With declared rate limits: tenant A exhausting its limit does not throttle tenant B | L1 |
+
+### Usage counting (USG)
+
+| Id | Property | Level |
+|---|---|---|
+| USG-1 | Non-streaming: usage returned to the client matches the recording, or the declared normalization | L1 |
+| USG-2 | Streaming with `include_usage: true`: final usage matches the recording | L1 |
+| USG-3 | Streaming with `include_usage: false` or absent: the target still asks the provider for usage | L1 |
+| USG-4 | Prompt caching: cache-read tokens reported; at L2, recorded counters are disjoint and raw usage is kept | L1, L2 |
+| USG-5 | Streamed tool call: usage matches the recording | L1 |
+| USG-6 | Embeddings: usage matches the recording | L1 |
+| USG-7 | Client disconnects mid-stream: a record is produced, with the usage available and the outcome marked | L2 |
+| USG-8 | The provider breaks the stream: the client gets a terminal error, and a record is produced | L1, L2 |
+
+### Declared failures (ERR)
+
+| Id | Property | Level |
+|---|---|---|
+| ERR-1 | Provider errors (401, 403, 404, 429, 500, 503) return an OpenAI-shaped error body with the declared status | L1 |
+| ERR-2 | Retries match the declared policy, counted per call at the fake provider | L1 |
+| ERR-3 | Content-policy and invalid-request errors are not retried | L1 |
+| ERR-4 | A provider timeout returns an error within the declared time budget | L1 |
+| ERR-5 | A canary string in the synthetic prompt never appears in the target's logs or records | L2 |
+| ERR-6 | Reserved. Extension-step failures behave as declared; written in the engine's extension-point spec, which defines how a step failure is injected. This spec reserves the id and the profile field | — |
+
+## Edge cases
+
+- **Target declares one tenant:** ISO cases report `not_applicable`, and the report states that isolation was not tested.
+- **Target exposes no record source:** L2 cases report `not_verifiable`.
+- **Request reaches the attacker endpoint:** the run fails, regardless of the case being run.
+- **Fake provider receives a model with no recording:** it returns an error that the report attributes to the profile, not to the target.
+- **Timing cases (cooldowns, timeouts):** time windows come from the profile; the fake provider is deterministic.
+- **Faults that cannot be provoked on demand** (429, 503, broken stream, timeout): served from `synthetic_fault` recordings.
+
+## Acceptance criteria
+
+- [ ] ADR-010 (location), ADR-011 (`pytest`) and ADR-012 (HTTP client) are recorded in `/docs/Architecture.md`, each dependency in its own commit before it is used
+- [ ] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
+- [ ] The no-engine-import test exists and passes
+- [ ] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
+- [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429, 503, broken stream and timeout
+- [ ] The fake provider replays recordings byte for byte, injects faults per credential and logs every request
+- [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
+- [ ] The report follows version 1 and carries no prompt text for passing cases
+- [ ] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
+- [ ] Coverage of the package is at least 80%
+- [ ] This spec and the index are updated
+
+## Out of scope
+
+- The engine and all of its modules.
+- Fake providers and recordings for the Anthropic and Gemini formats (follow-up spec).
+- The `/v1/messages` and `/v1/responses` client formats.
+- Profiles for third-party gateways, and publishing any result against them.
+- Publishing the package to an index (§1.19).
+- ERR-6 (reserved for the extension-point spec).
+- A latency or overhead benchmark (P-8) and cost reconciliation (P-12).
