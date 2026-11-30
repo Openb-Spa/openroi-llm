@@ -78,6 +78,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-010 [2026-11-30] The conformance suite lives in this repository, as its own package.** It sits under `conformance/` with its own `pyproject.toml` and is distributed as `openroi-llm-conformance`. It never imports the engine; a test enforces it. Wire recordings stay in `tests/fixtures/recorded/`. Reason: Constitution §1.17 gates call-path changes on the suite, so engine and suite changes are reviewed in one PR. The boundary keeps the package separable later. Closes P-11 for the suite; where the masking and hooks-compatibility packages live is decided with their specs.
 - **ADR-011 [2026-11-30] `pytest` is a runtime dependency of the conformance suite.** The suite's cases are pytest tests and its runner builds on pytest. Scope: the `openroi-llm-conformance` package only; the engine's core does not depend on it at runtime. License: MIT.
 - **ADR-012 [2026-11-30] `httpx` is the HTTP client of the conformance suite.** Used by the suite as client of the gateway under test and by the recorder, which calls providers over plain HTTP (ADR-002). It supports HTTP streaming, which the SSE cases need. Decided in spec 001; the engine's HTTP client (P-5) reuses this choice unless its own ADR records a reason not to. License: BSD-3-Clause.
+- **ADR-013 [2026-11-30] `flit_core` is the build backend of the conformance suite.** It builds the `openroi-llm-conformance` package from `conformance/pyproject.toml`. Build-time only: it is not installed with the package and has no dependencies of its own. License: BSD-3-Clause.
 
 ## 5. Pending decisions
 
@@ -107,3 +108,4 @@ P-11 was settled for the conformance suite by ADR-010.
 |---|---|---|---|
 | `pytest` | Conformance suite | MIT | ADR-011 |
 | `httpx` | Conformance suite | BSD-3-Clause | ADR-012 |
+| `flit_core` | Conformance suite, build backend | BSD-3-Clause | ADR-013 |
