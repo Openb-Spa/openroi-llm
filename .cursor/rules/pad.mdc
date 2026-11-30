@@ -1,0 +1,10 @@
+---
+description: PAD project context — read before any task
+alwaysApply: true
+---
+Read and respect as hard rules:
+- /docs/Constitution.md
+- /docs/Architecture.md
+- /PAD_AGENT_GUIDE.md
+For a task, also read /docs/specs/NNN-slug/spec.md and check its status in /docs/specs/README.md.
+Operate under TPEV: Think → Plan (commit plan first) → Execute (coupled commits on a branch) → Verify (attach evidence).
