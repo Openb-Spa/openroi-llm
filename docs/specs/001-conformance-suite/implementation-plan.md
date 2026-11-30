@@ -75,7 +75,7 @@ Each step is one coupled commit (PAD §5), on branch `feat/001-conformance-suite
 ### 8. Isolation cases (ISO-1 to ISO-6)
 
 - Files: `conformance/src/<package>/cases/isolation.py`, one broken toy per case in `conformance/tests/toys/`.
-- Test: each case passes against the correct toy and fails against its broken toy (for example, a toy that reuses the last credential seen, a toy that cools down a model instead of a credential, a toy that accepts `api_base` from the body).
+- Test: each case passes against the correct toy and fails against its broken toy.
 - Risks covered: R5, R6.
 
 ### 9. Usage cases (USG-1 to USG-8)
