@@ -63,7 +63,7 @@ Each step is one coupled commit (PAD §5), on branch `feat/001-conformance-suite
 ### 6. Fake provider
 
 - Files: `conformance/src/<package>/fake_provider/` (replay by upstream model name, per-credential fault injection, request log, attacker endpoint), `conformance/tests/fake_provider/`.
-- Test: replays a non-streaming and a streaming recording byte for byte; logs credential and attempt count per call; returns the configured fault for one credential and not for another; the attacker endpoint fails the run when contacted.
+- Test: replays the events of a streaming recording byte for byte, and the body of a non-streaming recording as equivalent JSON; logs credential and attempt count per call; returns the configured fault for one credential and not for another; the attacker endpoint fails the run when contacted.
 - Risk covered: R5 (deterministic replay).
 
 ### 7. Target profile, runner, report and toy gateways

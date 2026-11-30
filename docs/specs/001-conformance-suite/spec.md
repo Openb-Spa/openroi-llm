@@ -33,6 +33,8 @@ One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.js
 - `response`: `status`, `headers`, and exactly one of `body` or `events`. `body` is the JSON value received. `events` is the ordered list of streaming events, each one a string with the raw text of one server-sent event, terminator included, so that joining the strings gives the stream exactly as received.
 - `headers` is an object from header name to value. Names are lowercase. The request allowlist is `accept` and `content-type`; the response allowlist is `content-type` and `retry-after`. Authentication headers are never recorded.
 
+Replay fidelity: streaming events are replayed byte for byte. A non-streaming body is replayed as equivalent JSON, not necessarily the same bytes; it is kept as a parsed value so that a person can review it. A body that is not JSON, such as a provider's plain-text or HTML error, is held as a JSON string with the text as received and is replayed as that text; the response's `content-type` header tells it apart from a JSON body.
+
 Every field is required, and an unknown field is an error. The loader names the file and the field in its error, and never quotes a value from the file.
 
 ### Prompt catalog, version 1
@@ -120,7 +122,7 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 - [x] The no-engine-import test exists and passes
 - [ ] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
 - [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429, 503, broken stream and timeout
-- [ ] The fake provider replays recordings byte for byte, injects faults per credential and logs every request
+- [ ] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
 - [ ] The report follows version 1 and carries no prompt text for passing cases
 - [ ] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
