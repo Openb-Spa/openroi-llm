@@ -1,17 +1,17 @@
-# Especificaciones — índice
+# Specifications — index
 
-Cada carpeta `NNN-slug/` contiene la `spec.md` de una funcionalidad y, cuando se planifica, su `implementation-plan.md`. El método es PAD (`/PAD_AGENT_GUIDE.md`).
+Each `NNN-slug/` folder holds the `spec.md` of one feature and, once it is planned, its `implementation-plan.md`. The method is PAD (`/PAD_AGENT_GUIDE.md`).
 
-Un agente NO ejecuta una spec cuyo estado no sea **Aprobada**. Puede hacer Think y Plan sobre una spec *En revisión* si una persona lo pide, pero no escribe código.
+An agent does NOT execute a spec whose status is not **Approved**. It may do Think and Plan on a spec that is *In review* if a person asks for it, but it writes no code.
 
-## Estados
+## Statuses
 
-`Borrador` → `En revisión` (equipo Openb) → `Aprobada` (Gerente General) → `En ejecución` (rama abierta) → `Cerrada` (PR fusionado, criterios marcados). Una spec que deja de ser válida se archiva (PAD §7).
+`Draft` → `In review` (Openb team) → `Approved` (General Manager) → `In progress` (branch open) → `Closed` (PR merged, criteria checked). A spec that is no longer valid is archived (PAD §7).
 
-## Índice
+## Index
 
-| # | Spec | Estado |
+| # | Spec | Status |
 |---|---|---|
-| — | Todavía no hay specs | — |
+| — | No specs yet | — |
 
-La primera será la de la suite de conformidad y las grabaciones del cable (Architecture, ADR-006). Se redacta cuando la Constitución esté aprobada.
+The first one will be the conformance suite and wire recordings (Architecture, ADR-006). It is written once the Constitution is approved.

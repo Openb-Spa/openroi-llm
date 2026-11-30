@@ -1,24 +1,24 @@
 # openroi-llm
 
-Motor de gateway para LLM: abierto y compatible con LiteLLM. Es un proyecto de Sistemas Openb SpA.
+An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas Openb SpA.
 
-## Estado
+## Status
 
-**Base del proyecto en borrador, en revisión.** Todavía no hay código ni specs.
+**Project foundations in draft, under review.** There is no code and there are no specs yet.
 
-- [`docs/Constitution.md`](docs/Constitution.md): reglas del proyecto. Borrador 0.1; todavía no rige.
-- [`docs/Architecture.md`](docs/Architecture.md): módulos tentativos, decisiones tomadas (sección 4) y decisiones pendientes (sección 5).
-- [`docs/specs/README.md`](docs/specs/README.md): índice de specs, vacío.
-- [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): el método de trabajo, PAD (Portable Agentic Development).
+- [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Draft 0.1; not yet in force.
+- [`docs/Architecture.md`](docs/Architecture.md): tentative modules, decisions made (section 4) and pending decisions (section 5).
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index, empty.
+- [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
-## Qué busca
+## Goals
 
-- **Un motor chico.** Un proceso, sin base de datos y con pocas dependencias. No se apoya en otro gateway ni en bibliotecas de traducción: habla HTTP directo con cada proveedor.
-- **Extensión por llamada.** Puntos de extensión tipados, donde cada paso declara si falla abierto o cerrado. Está pensado para quien trae su propio plano de control.
-- **Aislamiento entre tenants.** Por diseño, y verificado con una suite de conformidad pública.
-- **Uso exacto.** Conteo de tokens, incluido el caché, y un evento por llamada que lleva solo metadatos.
-- **Compatibilidad con LiteLLM.** En la API de cliente, en la configuración y en los nombres de modelo.
+- **A small engine.** One process, no database, few dependencies. It does not sit on another gateway or on translation libraries: it speaks HTTP directly to each provider.
+- **Per-call extension.** Typed extension points, where each step declares whether it fails open or closed. Built for those who bring their own control plane.
+- **Tenant isolation.** By design, and verified with a public conformance suite.
+- **Exact usage.** Token counting, cache included, and one event per call that carries metadata only.
+- **LiteLLM compatibility.** In the client API, in configuration and in model names.
 
-## Regla mientras dure la revisión
+## Rule while the review lasts
 
-Hasta que la Constitución esté aprobada, nadie escribe código en este repositorio, sea persona o agente.
+Until the Constitution is approved, nobody writes code in this repository, whether person or agent.

@@ -1,100 +1,102 @@
-# Arquitectura del sistema — openroi-llm
+# System Architecture — openroi-llm
 
-Describe módulos, contratos, flujos críticos y el registro de decisiones estructurales (ADR). Antes de cualquier cambio que afecte la estructura del sistema, el agente DEBE leer este archivo.
+Describes modules, contracts, critical flows and the registry of structural decisions (ADRs). Before any change that affects the structure of the system, the agent MUST read this file.
 
-**Borrador 0.1 · 2026-11-30. En revisión.** Los ADR de la sección 4 son decisiones ya tomadas. Las secciones 1 a 3 son tentativas: cada módulo y cada contrato se fija con su primera spec. La sección 5 lista lo que falta decidir.
+**Draft 0.1 · 2026-11-30. Under review.** The ADRs in section 4 are decisions already made. Sections 1 to 3 are tentative: each module and each contract is fixed by its first spec. Section 5 lists what is still to be decided.
 
-## 1. Módulos principales
+## 1. Main modules
 
-`openroi-llm` es un motor de gateway para LLM: abierto y compatible con LiteLLM (ADR-001). En su primera fase es un motor para quien trae su propio plano de control (ADR-005). OpenROI, de Openb, es su primer consumidor previsto.
+`openroi-llm` is an LLM gateway engine: open and compatible with LiteLLM (ADR-001). In its first phase it is an engine for those who bring their own control plane (ADR-005). OpenROI, by Openb, is its first intended consumer.
 
-Regla de dependencia: las flechas van hacia `core/`, nunca desde `core/` hacia afuera.
+Dependency rule: arrows point toward `core/`, never from `core/` outward.
 
-| Módulo tentativo | Responsabilidad | Depende de |
+| Tentative module | Responsibility | Depends on |
 |---|---|---|
-| `core/` | Tipos de la llamada, contexto, puntos de extensión y evento. Sin dependencias externas | — |
-| `providers/` | Adaptadores por formato: OpenAI (paso directo), Anthropic y Gemini. Interfaz pública de adaptador | `core/`, cliente HTTP |
-| `router/` | Plan de intentos, reintentos, fallbacks y balanceo. Salud por credencial y por tenant | `core/` |
-| `usage/` | Normalización del uso a contadores disjuntos, con el bloque crudo del proveedor | `core/` |
-| `config/` | Carga y recarga. Lector de un subconjunto de `litellm_config.yaml` | `core/` |
-| `server/` | API compatible con OpenAI, tabla de errores, cabeceras de atribución | Todos los anteriores, servidor ASGI |
+| `core/` | Call types, context, extension points and event. No external dependencies | — |
+| `providers/` | Adapters per wire format: OpenAI (pass-through), Anthropic and Gemini. Public adapter interface | `core/`, HTTP client |
+| `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` |
+| `usage/` | Normalization of usage into disjoint counters, alongside the provider's raw usage block | `core/` |
+| `config/` | Loading and reloading. Reader for a subset of `litellm_config.yaml` | `core/` |
+| `server/` | OpenAI-compatible API, error table, attribution headers | All of the above, ASGI server |
 
-Fuera del núcleo, como paquetes aparte:
+Outside the core, as separate packages:
 
-| Paquete | Qué es | Decisión |
+| Package | What it is | Decision |
 |---|---|---|
-| Suite de conformidad y grabaciones del cable | Pruebas de aislamiento, conteo de uso y fallas declaradas, contra cualquier gateway compatible con OpenAI. Es el primer trabajo | ADR-006 |
-| Enmascaramiento | Reconocedores y restauración, sin producto base. Se conecta por los puntos de extensión | ADR-004 |
-| Compatibilidad con los hooks de LiteLLM | Adaptador de los callbacks con firma de `CustomLogger` | ADR-007 |
+| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006 |
+| Masking | Recognizers and restoration, with no base product. Connects through the extension points | ADR-004 |
+| LiteLLM hooks compatibility | Adapter for callbacks with the `CustomLogger` signature | ADR-007 |
 
-## 2. Contratos clave
+## 2. Key contracts
 
-Ninguno está definido todavía. Cada uno se fija en su spec.
+None is defined yet. Each one is fixed in its spec.
 
-### 2.1 API de cliente
+### 2.1 Client API
 
-Compatible con OpenAI: `/v1/chat/completions` (con streaming y herramientas), `/v1/embeddings` y `/v1/models`. Los modelos se nombran con prefijo de proveedor, `proveedor/modelo` (ADR-007). Los errores llevan un `error.code` propio y estable, y una marca de reintentable.
+OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embeddings` and `/v1/models`. Models are named with a provider prefix, `provider/model` (ADR-007). Errors carry a stable `error.code` of the engine's own, and a retryable flag.
 
-### 2.2 Puntos de extensión
+### 2.2 Extension points
 
-Autenticación, antes de la llamada, despliegue elegido, después de la llamada, error y stream. Cada paso declara si falla abierto o cerrado y su presupuesto de tiempo (Constitución §1.13). Por aquí se conectan el plano de control de cada producto y el enmascaramiento.
+Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too.
 
-### 2.3 Interfaz de adaptador de proveedor
+### 2.3 Provider adapter interface
 
-Pública (ADR-003). Cuando el formato del cliente es el del proveedor, el adaptador reenvía la llamada y solo lee el uso. Se traduce únicamente cuando los formatos difieren (ADR-002).
+Public (ADR-003). When the client's format is the provider's format, the adapter forwards the call and only reads the usage. Translation happens only when the formats differ (ADR-002).
 
-### 2.4 Evento por llamada
+### 2.4 Per-call event
 
-Un evento versionado por llamada, hacia un destino que configura el operador. Solo metadatos (Constitución §1.8).
+One versioned event per call, sent to a destination the operator configures. Metadata only (Constitution §1.8).
 
-### 2.5 Configuración
+### 2.5 Configuration
 
-Lee un subconjunto documentado de `litellm_config.yaml`: la lista de modelos, los parámetros del enrutador y las referencias a variables de entorno (ADR-007).
+Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
 
-### 2.6 Biblioteca de Python
+### 2.6 Python library
 
-Por considerar (ADR-007 y sección 5, P-7).
+To be considered (ADR-007 and section 5, P-7).
 
-## 3. Flujos críticos
+## 3. Critical flows
 
-1. **Llamada sin streaming.** Autenticación → pasos previos → plan de intentos → proveedor → pasos posteriores → evento.
-2. **Llamada con streaming.** Igual. El bloque de uso se pide siempre al proveedor. El evento sale al cerrar el flujo, en toda salida: fin normal, error, cancelación o desconexión del cliente.
-3. **Falla del proveedor.** Se clasifica el error, se reintenta o se pasa al siguiente intento, y se anota la salud de esa credencial para ese tenant.
-4. **Recarga de configuración.** Sin cortar las llamadas en curso.
+1. **Non-streaming call.** Authentication → pre-call steps → attempt plan → provider → post-call steps → event.
+2. **Streaming call.** The same. The usage block is always requested from the provider. The event is emitted when the stream closes, on every exit: normal end, error, cancellation or client disconnect.
+3. **Provider failure.** The error is classified, the call is retried or moves to the next attempt, and the health of that credential for that tenant is recorded.
+4. **Configuration reload.** Without cutting calls in flight.
 
-El presupuesto de latencia de cada flujo está por fijar (sección 5, P-8).
+The latency budget of each flow is still to be set (section 5, P-8).
 
-## 4. Registro de decisiones (ADR)
+## 4. Decision registry (ADR)
 
-- **ADR-001 [2026-11-30] Proyecto propio y abierto.** `openroi-llm` se desarrolla en un repositorio propio, como motor abierto, compatible con LiteLLM y flexible a las necesidades de quien lo adopte. OpenROI, de Openb, es el primer consumidor previsto. Adoptar el motor es decisión de cada producto.
-- **ADR-002 [2026-11-30] Sin producto base.** El motor no depende de otro gateway, de bibliotecas de traducción ni de los SDK de los proveedores: habla HTTP directo. Razón: un motor que quiere servir a la comunidad no puede depender de otro producto, y el uso exacto, las fallas declaradas y las pocas dependencias exigen controlar el cable. Consecuencias: adaptadores propios por formato, paso directo cuando el formato coincide, un modelo interno único para traducir (P-6) y grabaciones del cable como referencia. Costo aceptado: la mantención continua de los formatos.
-- **ADR-003 [2026-11-30] Interfaz de adaptador pública.** Terceros pueden publicar adaptadores fuera del repositorio. El proyecto no los mantiene ni depende de ellos.
-- **ADR-004 [2026-11-30] El enmascaramiento no es parte del núcleo.** Es un paquete aparte, sin producto base, con adaptadores opcionales para herramientas existentes como Presidio. Se conecta por los puntos de extensión.
-- **ADR-005 [2026-11-30] Alcance de la primera fase: motor para quien trae su propio plano de control.** Servidor, enrutador, puntos de extensión y evento. En la primera fase no hay claves virtuales, presupuestos ni consola: exigen base de datos, y otros gateways abiertos ya los ofrecen. Se revisa al cerrar la primera fase.
-- **ADR-006 [2026-11-30] Primer trabajo: suite de conformidad y grabaciones del cable, como paquete aparte.** Corre contra cualquier gateway compatible con OpenAI. Es la prueba de aceptación del motor (Constitución §1.17).
-- **ADR-007 [2026-11-30] Alcance de la compatibilidad con LiteLLM.** Entran la API de cliente, un subconjunto documentado de `litellm_config.yaml` y los nombres de modelo con prefijo de proveedor. Los hooks con la firma de `CustomLogger` se admiten solo como adaptador fuera del núcleo. Un SDK de Python con la interfaz de `litellm.completion()` queda por considerar (P-7).
-- **ADR-008 [2026-11-30] Repositorio en GitHub: `Openb-Spa/openroi-llm`.** La organización y el nombre quedan fijados. La licencia sigue pendiente (P-1).
+- **ADR-001 [2026-11-30] A separate, open project.** `openroi-llm` is developed in its own repository, as an open engine, compatible with LiteLLM and flexible to the needs of whoever adopts it. OpenROI, by Openb, is the first intended consumer. Adopting the engine is each product's own decision.
+- **ADR-002 [2026-11-30] No base product.** The engine does not depend on another gateway, on translation libraries, or on the providers' SDKs: it speaks HTTP directly. Reason: an engine meant to serve the community cannot depend on another product, and exact usage, declared failures and few dependencies all require owning the wire. Consequences: the project's own adapters per format, pass-through when the format matches, a single internal model for translation (P-6), and wire recordings as the reference. Accepted cost: ongoing maintenance of the formats.
+- **ADR-003 [2026-11-30] Public adapter interface.** Third parties may publish adapters outside the repository. The project neither maintains them nor depends on them.
+- **ADR-004 [2026-11-30] Masking is not part of the core.** It is a separate package, with no base product, and with optional adapters for existing tools such as Presidio. It connects through the extension points.
+- **ADR-005 [2026-11-30] First-phase scope: an engine for those who bring their own control plane.** Server, router, extension points and event. The first phase has no virtual keys, budgets or console: they require a database, and other open gateways already offer them. To be revisited when the first phase closes.
+- **ADR-006 [2026-11-30] First piece of work: conformance suite and wire recordings, as a separate package.** It runs against any OpenAI-compatible gateway. It is the engine's acceptance test (Constitution §1.17).
+- **ADR-007 [2026-11-30] Scope of LiteLLM compatibility.** In scope: the client API, a documented subset of `litellm_config.yaml`, and model names with a provider prefix. Hooks with the `CustomLogger` signature are supported only as an adapter outside the core. A Python SDK with the interface of `litellm.completion()` is still to be considered (P-7).
+- **ADR-008 [2026-11-30] GitHub repository: `Openb-Spa/openroi-llm`.** Organization and name are settled. The license is still pending (P-1).
+- **ADR-009 [2026-11-30] English is the project's primary language.** Code, comments, specs, ADRs, documentation, commit messages and pull requests are written in English. Other languages may be added as translations; the English text prevails.
 
-## 5. Decisiones pendientes
+## 5. Pending decisions
 
-No son ADR todavía.
+These are not ADRs yet.
 
-| # | Tema | Propuesta |
+| # | Topic | Proposal |
 |---|---|---|
-| P-1 | Licencia del proyecto | Apache 2.0, por confirmar |
-| P-2 | Contrato de extensión por llamada, y adaptador de compatibilidad con los hooks de LiteLLM | Contrato propio; el adaptador, fuera del núcleo |
-| P-3 | Esquema del evento por llamada | Propio y genérico |
-| P-4 | Idioma del repositorio | El de la Constitución §2 |
-| P-5 | Dependencias base: servidor ASGI, cliente HTTP, YAML, validación | Un ADR por cada una, en la fase Plan |
-| P-6 | Modelo interno único para traducir entre formatos | Decidir con el primer adaptador que traduce |
-| P-7 | SDK de Python compatible con LiteLLM: si entra, con qué alcance y en qué fase | Diseñar el núcleo como biblioteca, con el servidor como capa encima, para no cerrar esa puerta |
-| P-8 | Presupuesto de sobrecarga del motor (p95) | Sin propuesta todavía |
-| P-9 | Versión mínima de Python: 3.12 o 3.11 | 3.12 |
-| P-10 | `/v1/completions` en la primera fase | Sin propuesta todavía |
-| P-11 | Dónde viven los paquetes aparte: en este repositorio o en repositorios propios | Sin propuesta todavía |
-| P-12 | Catálogo de precios | No: el motor no valoriza |
-| P-13 | Enmascaramiento: identificadores con que parte | RUT, CUIT, CPF y RFC |
+| P-1 | Project license | Apache 2.0, to be confirmed |
+| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
+| P-3 | Schema of the per-call event | The project's own, and generic |
+| P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase |
+| P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
+| P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
+| P-8 | Engine overhead budget (p95) | No proposal yet |
+| P-9 | Minimum Python version: 3.12 or 3.11 | 3.12 |
+| P-10 | `/v1/completions` in the first phase | No proposal yet |
+| P-11 | Where the separate packages live: in this repository or in repositories of their own | No proposal yet |
+| P-12 | Price catalog | No: the engine does not price calls |
+| P-13 | Masking: identifiers to start with | RUT, CUIT, CPF and RFC |
 
-## 6. Anexo — componentes y licencias
+P-4 (repository language) was settled by ADR-009.
 
-Ninguna dependencia aprobada todavía.
+## 6. Appendix — components and licenses
+
+No dependency approved yet.
