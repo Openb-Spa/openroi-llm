@@ -1,6 +1,6 @@
 # Implementation plan — 001 Conformance suite and wire recordings
 
-**Status:** Draft, pending the General Manager's approval of this plan. `spec.md` was approved on 2026-11-30. No code is written until this plan is approved and committed (PAD §6).
+**Status:** Approved by the General Manager on 2026-11-30, together with `spec.md`. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-11-30.
 

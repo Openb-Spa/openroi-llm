@@ -171,7 +171,7 @@ The engine's first adapter is OpenAI-format pass-through. `[Q-2]` Proposal: the 
 | # | Risk | Mitigation or question |
 |---|---|---|
 | R1 | **A false verdict on someone else's gateway.** A wrong profile makes a correct gateway fail, and the report is published | Profiles are versioned and public; every failure carries its evidence; a gateway's maintainers can correct their own profile |
-| R2 | **Publishing tests that reproduce real defects in other gateways** before their maintainers know | Running the suite against a third-party gateway, and publishing that result, is a separate step with its own decision `[Q-6]` |
+| R2 | **Publishing a result against a third-party gateway** before its maintainers have seen it | Running the suite against a third-party gateway, and publishing that result, is a separate step with its own decision `[Q-6]` |
 | R3 | **A secret or a non-synthetic text in a recording** | The three layers of section 4.2 |
 | R4 | **The suite bends toward this engine's design** and stops being neutral | The no-import test (section 5); profiles for at least two targets before the first version closes |
 | R5 | **Flaky timing cases** (cooldowns, timeouts, concurrency) | Deterministic fake provider; time windows taken from the profile; each timing case repeated in CI before it is trusted |
