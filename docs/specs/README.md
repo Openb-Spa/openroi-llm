@@ -14,4 +14,4 @@ An agent does NOT execute a spec whose status is not **Approved**. It may do Thi
 |---|---|---|
 | — | No specs yet | — |
 
-The first one will be the conformance suite and wire recordings (Architecture, ADR-006). It is written once the Constitution is approved.
+The first one will be the conformance suite and wire recordings (Architecture, ADR-006).

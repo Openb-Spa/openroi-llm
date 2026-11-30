@@ -4,10 +4,10 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**Project foundations in draft, under review.** There is no code and there are no specs yet.
+**The Constitution is in force.** There is no code and there are no specs yet.
 
-- [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Draft 0.1; not yet in force.
-- [`docs/Architecture.md`](docs/Architecture.md): tentative modules, decisions made (section 4) and pending decisions (section 5).
+- [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
+- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. Tentative modules, decisions made (section 4) and pending decisions (section 5).
 - [`docs/specs/README.md`](docs/specs/README.md): the spec index, empty.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
@@ -19,6 +19,6 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 - **Exact usage.** Token counting, cache included, and one event per call that carries metadata only.
 - **LiteLLM compatibility.** In the client API, in configuration and in model names.
 
-## Rule while the review lasts
+## How work happens
 
-Until the Constitution is approved, nobody writes code in this repository, whether person or agent.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. No spec exists yet, so nobody writes code in this repository for now.
