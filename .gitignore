@@ -1,0 +1,7 @@
+# Notas de trabajo locales: no se versionan en este repositorio
+docs/analisis/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
