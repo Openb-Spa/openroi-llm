@@ -23,7 +23,7 @@ Outside the core, as separate packages:
 
 | Package | What it is | Decision |
 |---|---|---|
-| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006 |
+| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006, ADR-010 |
 | Masking | Recognizers and restoration, with no base product. Connects through the extension points | ADR-004 |
 | LiteLLM hooks compatibility | Adapter for callbacks with the `CustomLogger` signature | ADR-007 |
 
@@ -75,6 +75,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-007 [2026-11-30] Scope of LiteLLM compatibility.** In scope: the client API, a documented subset of `litellm_config.yaml`, and model names with a provider prefix. Hooks with the `CustomLogger` signature are supported only as an adapter outside the core. A Python SDK with the interface of `litellm.completion()` is still to be considered (P-7).
 - **ADR-008 [2026-11-30] GitHub repository: `Openb-Spa/openroi-llm`.** Organization and name are settled. The license is still pending (P-1).
 - **ADR-009 [2026-11-30] English is the project's primary language.** Code, comments, specs, ADRs, documentation, commit messages and pull requests are written in English. Other languages may be added as translations; the English text prevails.
+- **ADR-010 [2026-11-30] The conformance suite lives in this repository, as its own package.** It sits under `conformance/` with its own `pyproject.toml` and is distributed as `openroi-llm-conformance`. It never imports the engine; a test enforces it. Wire recordings stay in `tests/fixtures/recorded/`. Reason: Constitution §1.17 gates call-path changes on the suite, so engine and suite changes are reviewed in one PR. The boundary keeps the package separable later. Closes P-11 for the suite; where the masking and hooks-compatibility packages live is decided with their specs.
 
 ## 5. Pending decisions
 
@@ -91,11 +92,12 @@ These are not ADRs yet.
 | P-8 | Engine overhead budget (p95) | No proposal yet |
 | P-9 | Minimum Python version: 3.12 or 3.11 | 3.12 |
 | P-10 | `/v1/completions` in the first phase | No proposal yet |
-| P-11 | Where the separate packages live: in this repository or in repositories of their own | No proposal yet |
 | P-12 | Price catalog | No: the engine does not price calls |
 | P-13 | Masking: identifiers to start with | RUT, CUIT, CPF and RFC |
 
 P-4 (repository language) was settled by ADR-009.
+
+P-11 was settled for the conformance suite by ADR-010.
 
 ## 6. Appendix — components and licenses
 
