@@ -80,6 +80,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-012 [2026-11-30] `httpx` is the HTTP client of the conformance suite.** Used by the suite as client of the gateway under test and by the recorder, which calls providers over plain HTTP (ADR-002). It supports HTTP streaming, which the SSE cases need. Decided in spec 001; the engine's HTTP client (P-5) reuses this choice unless its own ADR records a reason not to. License: BSD-3-Clause.
 - **ADR-013 [2026-11-30] `flit_core` is the build backend of the conformance suite.** It builds the `openroi-llm-conformance` package from `conformance/pyproject.toml`. Build-time only: it is not installed with the package and has no dependencies of its own. License: BSD-3-Clause.
 - **ADR-014 [2026-11-30] `uv` is the lock tool.** `conformance/uv.lock` records a hash for every package, as Constitution §1.19 requires. It is a tool, not a package dependency: nothing imports it. Transitive packages get no ADR of their own; the lock file pins them and section 6 lists their licenses. License: MIT OR Apache-2.0.
+- **ADR-015 [2026-11-30] Development tools of the conformance suite: `ruff`, `mypy` and `pytest-cov`.** `ruff` and `mypy` are named in Constitution §2; `pytest-cov` measures the coverage that spec 001 requires. Development only: they are not runtime dependencies of the package. Licenses: MIT.
 
 ## 5. Pending decisions
 
@@ -111,6 +112,9 @@ P-11 was settled for the conformance suite by ADR-010.
 | `httpx` | Conformance suite | BSD-3-Clause | ADR-012 |
 | `flit_core` | Conformance suite, build backend | BSD-3-Clause | ADR-013 |
 | `uv` | Conformance suite, lock tool | MIT OR Apache-2.0 | ADR-014 |
+| `ruff` | Conformance suite, development | MIT | ADR-015 |
+| `mypy` | Conformance suite, development | MIT | ADR-015 |
+| `pytest-cov` | Conformance suite, development | MIT | ADR-015 |
 
 Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock`, and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
 
@@ -129,3 +133,13 @@ Runtime, through `pytest` and `httpx`:
 | `pluggy` | `pytest` | MIT |
 | `pygments` | `pytest` | BSD-2-Clause |
 | `typing-extensions` | `httpx` | PSF-2.0 |
+
+Development only, through `mypy` and `pytest-cov`:
+
+| Package | Through | License |
+|---|---|---|
+| `ast-serialize` | `mypy` | MIT |
+| `coverage` | `pytest-cov` | Apache-2.0 |
+| `librt` | `mypy` | MIT |
+| `mypy-extensions` | `mypy` | MIT |
+| `pathspec` | `mypy` | MPL-2.0 |
