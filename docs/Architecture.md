@@ -81,6 +81,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-013 [2026-11-30] `flit_core` is the build backend of the conformance suite.** It builds the `openroi-llm-conformance` package from `conformance/pyproject.toml`. Build-time only: it is not installed with the package and has no dependencies of its own. License: BSD-3-Clause.
 - **ADR-014 [2026-11-30] `uv` is the lock tool.** `conformance/uv.lock` records a hash for every package, as Constitution §1.19 requires. It is a tool, not a package dependency: nothing imports it. Transitive packages get no ADR of their own; the lock file pins them and section 6 lists their licenses. License: MIT OR Apache-2.0.
 - **ADR-015 [2026-11-30] Development tools of the conformance suite: `ruff`, `mypy` and `pytest-cov`.** `ruff` and `mypy` are named in Constitution §2; `pytest-cov` measures the coverage that spec 001 requires. Development only: they are not runtime dependencies of the package. Licenses: MIT.
+- **ADR-016 [2026-12-01] Continuous integration runs on GitHub Actions.** The workflows live in `.github/workflows/`. They use two third-party actions and no others: `actions/checkout`, which fetches the repository, and `astral-sh/setup-uv`, which installs `uv` (ADR-014); `uv` then provides Python 3.12 and installs from the lock file, so no separate Python action is needed. Each action is pinned by full commit SHA, with its version in a comment (Constitution §1.19): `actions/checkout` v7.0.1 at `3d3c42e5aac5ba805825da76410c181273ba90b1`, and `astral-sh/setup-uv` v10.4.0 at `1db35dd8eee11c5894872e0b383ae6c406cf738d`. Workflows run with read-only permissions and use no secrets. CI calls no service beyond GitHub and the package index. Licenses: MIT.
 
 ## 5. Pending decisions
 
@@ -115,6 +116,8 @@ P-11 was settled for the conformance suite by ADR-010.
 | `ruff` | Conformance suite, development | MIT | ADR-015 |
 | `mypy` | Conformance suite, development | MIT | ADR-015 |
 | `pytest-cov` | Conformance suite, development | MIT | ADR-015 |
+| `actions/checkout` | Continuous integration | MIT | ADR-016 |
+| `astral-sh/setup-uv` | Continuous integration | MIT | ADR-016 |
 
 Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock`, and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
 

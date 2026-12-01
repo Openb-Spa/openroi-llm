@@ -584,6 +584,40 @@ def test_check_directory_rejects_a_file_that_is_not_a_recording(tmp_path: Path) 
     assert [(f.file, f.rule) for f in findings] == [("notes.txt", check.RULE_UNEXPECTED_FILE)]
 
 
+def test_check_directory_accepts_the_empty_placeholder(tmp_path: Path) -> None:
+    (tmp_path / check.PLACEHOLDER_FILE).write_bytes(b"")
+    factory.write(tmp_path, factory.non_streaming())
+
+    assert check.PLACEHOLDER_FILE == ".gitkeep"
+    assert check.check_directory(tmp_path) == (1, [])
+
+
+def test_check_directory_rejects_a_placeholder_with_content(tmp_path: Path) -> None:
+    (tmp_path / check.PLACEHOLDER_FILE).write_text("notes", encoding="utf-8")
+
+    _, findings = check.check_directory(tmp_path)
+
+    assert [(f.file, f.rule) for f in findings] == [(".gitkeep", check.RULE_UNEXPECTED_FILE)]
+
+
+def test_check_directory_rejects_a_placeholder_below_the_top(tmp_path: Path) -> None:
+    (tmp_path / "openai").mkdir()
+    (tmp_path / "openai" / check.PLACEHOLDER_FILE).write_bytes(b"")
+
+    _, findings = check.check_directory(tmp_path)
+
+    assert [(f.file, f.rule) for f in findings] == [("openai/.gitkeep", check.RULE_UNEXPECTED_FILE)]
+
+
+@pytest.mark.parametrize("name", [".gitignore", ".keep", "gitkeep", ".gitkeep.json.txt"])
+def test_check_directory_rejects_other_placeholder_names(tmp_path: Path, name: str) -> None:
+    (tmp_path / name).write_bytes(b"")
+
+    _, findings = check.check_directory(tmp_path)
+
+    assert [(f.file, f.rule) for f in findings] == [(name, check.RULE_UNEXPECTED_FILE)]
+
+
 # The command line.
 
 

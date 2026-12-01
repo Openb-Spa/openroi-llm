@@ -26,7 +26,7 @@ All five contracts carry a version number (Constitution §2, versioned contracts
 
 ### Wire recording, format 1
 
-One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`.
+One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
 
 - `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and they are the three parts of the file's path.
 - `request`: `method` (`GET` or `POST`), `path`, `headers` and `body`. `body` is the JSON value that was sent, or `null` for a request without one.
@@ -120,7 +120,7 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 - [x] ADR-010 (location), ADR-011 (`pytest`) and ADR-012 (HTTP client) are recorded in `/docs/Architecture.md`, each dependency in its own commit before it is used
 - [x] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
 - [x] The no-engine-import test exists and passes
-- [ ] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
+- [x] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
 - [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429, 503, broken stream and timeout
 - [ ] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
