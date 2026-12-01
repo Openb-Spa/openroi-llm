@@ -1,6 +1,8 @@
 """Wire recording, format 1.
 
-One JSON file per case. The loader is strict: a missing field, an unknown
+One JSON file per recording, at
+``<provider>/<upstream_model>/<case>.<recorded_at>.json`` under the recordings
+directory. The loader is strict: a missing field, an unknown
 field or a value of the wrong type is an error that names the file and the
 field. Error messages never quote a value taken from the file.
 """
@@ -276,6 +278,50 @@ def loads_recording(text: str, *, source: str) -> Recording:
     except ValueError as error:
         raise RecordingFormatError(source, "$", "json", str(error)) from None
     return parse_recording(data, source=source)
+
+
+def recording_file_name(case: str, recorded_at: date) -> str:
+    """The file name of a recording: ``<case>.<recorded_at>.json``."""
+    return f"{case}.{recorded_at.isoformat()}.json"
+
+
+def recording_relative_path(meta: Meta) -> str:
+    """Where a recording lives under the recordings directory, with ``/`` separators."""
+    name = recording_file_name(meta.case, meta.recorded_at)
+    return f"{meta.provider}/{meta.upstream_model}/{name}"
+
+
+def _date_in_file_name(case: str, name: str) -> date | None:
+    prefix, suffix = f"{case}.", ".json"
+    if not name.startswith(prefix) or not name.endswith(suffix):
+        return None
+    text = name[len(prefix) : -len(suffix)]
+    if not _ISO_DATE.fullmatch(text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def newest_recording(root: Path, provider: str, upstream_model: str, case: str) -> Path | None:
+    """The most recent recording of a case, or ``None`` if there is none.
+
+    Several dated recordings of one case coexist; consumers use the newest.
+    A file whose name is not ``<case>.<YYYY-MM-DD>.json`` is ignored here; the
+    checker is what rejects it.
+    """
+    directory = root / provider / upstream_model
+    if not directory.is_dir():
+        return None
+    dated = [
+        (recorded_at, path)
+        for path in directory.iterdir()
+        if path.is_file() and (recorded_at := _date_in_file_name(case, path.name)) is not None
+    ]
+    if not dated:
+        return None
+    return max(dated)[1]
 
 
 def load_recording(path: Path) -> Recording:

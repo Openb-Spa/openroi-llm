@@ -1,7 +1,8 @@
 """The automated checker of wire recordings (spec 001, business rule 6).
 
 It rejects a recording that carries an authentication header, a header outside
-the allowlist, anything shaped like a key, a prompt that is not in the catalog,
+the allowlist, anything shaped like a key or like an account identifier, a
+prompt that is not in the catalog,
 request text that differs from the catalog's, or incomplete metadata.
 
 A finding names the file, the rule and the place. It never quotes a value from
@@ -26,6 +27,7 @@ from openroi_llm_conformance.recordings.format import (
     Recording,
     RecordingFormatError,
     parse_recording,
+    recording_relative_path,
     safe_name,
 )
 
@@ -35,6 +37,7 @@ RULE_META_INCOMPLETE = "meta-incomplete"
 RULE_AUTH_HEADER = "auth-header"
 RULE_HEADER_NOT_ALLOWED = "header-not-allowed"
 RULE_KEY_PATTERN = "key-pattern"
+RULE_ACCOUNT_IDENTIFIER = "account-identifier"
 RULE_PROMPT_UNKNOWN = "prompt-unknown"
 RULE_PROMPT_MISMATCH = "prompt-mismatch"
 RULE_PATH_MISMATCH = "path-mismatch"
@@ -96,6 +99,10 @@ _KEY_PATTERNS = (
 )
 _LONG_TOKEN = re.compile(rf"[A-Za-z0-9+/=_-]{{{RANDOM_RUN_MIN_LENGTH},}}")
 _UNBROKEN_RUN = re.compile(rf"[A-Za-z0-9]{{{RANDOM_RUN_MIN_LENGTH},}}")
+
+# Identifiers of the account that made the recording: organization, user and
+# project ids. They are not keys, and they do not belong in a public file.
+_ACCOUNT_IDENTIFIER = re.compile(r"(?<![A-Za-z0-9])(?:org-|user-|proj_)[A-Za-z0-9]{16,}")
 
 # Request-body parameters a recording may carry besides the prompt fields.
 # None of them can hold free text: the prompt fields are compared with the
@@ -169,12 +176,28 @@ def _walk_strings(value: JSON, location: str) -> Iterator[tuple[str, str]]:
             yield from _walk_strings(item, child)
 
 
+def holds_account_identifier(text: str) -> bool:
+    """Whether ``text`` seems to hold an organization, user or project id."""
+    return bool(_ACCOUNT_IDENTIFIER.search(text))
+
+
 def _check_key_patterns(source: str, data: JSON) -> list[Finding]:
-    return [
-        Finding(source, RULE_KEY_PATTERN, location, f"looks like {kind}")
-        for location, text in _walk_strings(data, "$")
-        for kind in key_patterns_in(text)
-    ]
+    findings: list[Finding] = []
+    for location, text in _walk_strings(data, "$"):
+        findings.extend(
+            Finding(source, RULE_KEY_PATTERN, location, f"looks like {kind}")
+            for kind in key_patterns_in(text)
+        )
+        if holds_account_identifier(text):
+            findings.append(
+                Finding(
+                    source,
+                    RULE_ACCOUNT_IDENTIFIER,
+                    location,
+                    "looks like an organization, user or project id",
+                )
+            )
+    return findings
 
 
 def _is_forbidden_header(name: str) -> bool:
@@ -343,16 +366,15 @@ def check_file(path: Path, *, catalog: Catalog | None = None) -> list[Finding]:
 
 
 def _check_location(source: str, relative: Path, recording: Recording) -> list[Finding]:
-    meta = recording.meta
-    expected = f"{meta.provider}/{meta.upstream_model}/{meta.case}.json"
-    if relative.as_posix() == expected:
+    if relative.as_posix() == recording_relative_path(recording.meta):
         return []
     return [
         Finding(
             source,
             RULE_PATH_MISMATCH,
             "$.meta",
-            "the file must be at <provider>/<upstream_model>/<case>.json, as its metadata says",
+            "the file must be at <provider>/<upstream_model>/<case>.<recorded_at>.json, "
+            "as its metadata says",
         )
     ]
 
