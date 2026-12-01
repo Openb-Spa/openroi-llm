@@ -17,6 +17,7 @@ from openroi_llm_conformance.fake_provider import (
     BreakStream,
     Delay,
     FakeProvider,
+    PaceStream,
     RecordedError,
     Route,
     TableError,
@@ -810,3 +811,54 @@ def test_many_connections_opened_at_the_same_instant_are_all_answered(
 
     assert statuses == [200] * connections
     assert sorted(record.seed or 0 for record in provider.requests) == list(range(connections))
+
+
+# A paced stream.
+
+
+def test_a_paced_stream_is_sent_slowly_and_whole(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    events = _recorded("chat-stream-tool-call").response.events
+    assert events is not None
+    pause = 0.02
+    provider.inject(PaceStream(pause), times=1)
+
+    started = time.perf_counter()
+    paced = _chat(client, provider, "chat-stream-tool-call", stream=True)
+    took = time.perf_counter() - started
+    plain = _chat(client, provider, "chat-stream-tool-call", stream=True)
+
+    assert paced.content == "".join(events).encode()
+    assert plain.content == paced.content
+    # One pause before each event but the first; a margin for coarse timers.
+    assert took >= (len(events) - 1) * pause * 0.5
+    assert [record.fault for record in provider.requests] == ["pace-stream:0.02", None]
+    assert [record.outcome for record in provider.requests] == ["replayed", "replayed"]
+
+
+def test_pacing_waits_for_a_stream_and_is_checked(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    provider.inject(PaceStream(0.01), times=1)
+
+    assert _chat(client, provider, "chat-basic").status_code == 200
+    assert provider.requests[0].fault is None
+    with pytest.raises(ValueError, match="seconds_between_events"):
+        PaceStream(0)
+
+
+def test_a_client_that_leaves_a_paced_stream_does_not_break_the_provider(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    provider.inject(PaceStream(0.01), times=1)
+
+    with client.stream(
+        "POST",
+        provider.url + CHAT,
+        json={"model": "chat-stream-usage", "stream": True},
+        headers=_auth(TENANT_A),
+    ) as response:
+        next(response.iter_raw())
+
+    assert _chat(client, provider, "chat-basic").status_code == 200

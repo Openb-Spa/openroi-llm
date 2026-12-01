@@ -61,7 +61,7 @@ class Preflight:
 class SetupError:
     """Why a run could not judge the target. It is about the setup, not about the target."""
 
-    stage: Literal["profile", "recordings", "servers", "preflight", "cases"]
+    stage: Literal["profile", "recordings", "servers", "preflight", "cases", "records"]
     reason: str
 
 

@@ -76,3 +76,12 @@ rate_limits = false
 # [log_source]
 # kind = "http"
 # url = "http://127.0.0.1:18080/logs"
+#
+# With a record source, [time_budgets] also needs
+#   record_seconds = 2.0
+# the time a record may take to appear after its call ends.
+#
+# Optional: how the target reports usage. "passthrough", the default, means the
+# provider's usage block is returned as it is.
+# [usage]
+# normalization = "passthrough"

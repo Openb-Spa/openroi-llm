@@ -12,28 +12,37 @@ What the correct toy does:
 - a client model is mapped to an upstream model name;
 - a body that carries ``api_key``, ``api_base`` or ``base_url`` is rejected
   with 422;
-- chat and embeddings are forwarded; a stream is passed through chunk by chunk;
+- chat and embeddings are forwarded; a stream is passed through chunk by chunk,
+  and the usage the provider reports reaches the client untouched;
 - in a stream it always asks the provider for usage;
 - a provider error in the declared list is retried, up to the declared number
   of attempts;
+- when the provider's stream breaks, the client's stream is cut too, so that
+  the client sees an error and not a clean end;
 - it keeps no health state: a failure of one tenant's credential changes
   nothing for anyone else;
 - with the optional response cache on, an answer is kept per tenant and per
   request;
-- with the optional rate limit on, calls are counted per tenant.
+- with the optional rate limit on, calls are counted per tenant;
+- with the optional record file on, every call leaves one record in the
+  suite's observation schema, whatever way it ended.
 
 A broken toy is the correct one with a single behavior switched, through
 ``Behavior``. Each switch says which case it is for.
 """
 
+import contextlib
 import hashlib
 import json
+import socket
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -70,6 +79,18 @@ class Behavior:
     cache_ignores_tenant: bool = False
     # ISO-6: count calls against one limit shared by all tenants.
     rate_limit_is_global: bool = False
+    # USG-1, 2, 4, 5, 6: change the usage on its way to the client.
+    rewrite_usage: bool = False
+    # USG-3: ask the provider for usage only when the client asked for it.
+    drop_upstream_include_usage: bool = False
+    # USG-4: record the input counter with the cache reads still in it.
+    counters_not_disjoint: bool = False
+    # USG-4: record no raw usage block.
+    drop_raw_usage: bool = False
+    # USG-7: leave no record of a call the client abandoned.
+    no_record_on_disconnect: bool = False
+    # USG-8: when the provider's stream breaks, end the client's stream as if it were complete.
+    swallow_stream_error: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,12 +100,21 @@ class ToyConfig:
     """Client credential -> that tenant's upstream credentials."""
     models: Mapping[str, str]
     """Client model -> upstream model name."""
+    tenant_names: Mapping[str, str] = field(default_factory=dict)
+    """Client credential -> the tenant's name, for the records."""
     max_attempts: int = 2
     retry_statuses: tuple[int, ...] = (429, 503)
     upstream_timeout: float = 5.0
     response_cache: bool = False
     rate_limit: tuple[int, float] | None = None
     """Calls allowed, and the window in seconds. ``None``: no limit."""
+    records_path: Path | None = None
+    """Where to append one record per call. ``None``: no records."""
+    carry_request_id: bool = True
+    """Whether a record carries the client's request id. A target may not be able to."""
+    hold_streams_back: bool = False
+    """Read a provider's stream to its end before answering, and answer 502 if it breaks.
+    Another correct way to handle a stream: the client still learns of the break."""
     behavior: Behavior = field(default_factory=Behavior)
 
 
@@ -95,9 +125,67 @@ class _Answer:
     body: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class _Served:
+    """How a call ended, for its record."""
+
+    outcome: str
+    attempts: int = 0
+    raw_usage: JSON = None
+
+
 def _error(status: int, message: str, code: str) -> _Answer:
     body = {"error": {"message": message, "type": "toy_gateway_error", "code": code}}
     return _Answer(status, {"content-type": "application/json"}, json.dumps(body).encode())
+
+
+def _count(usage: JSON, *path: str) -> int:
+    value = usage
+    for name in path:
+        if not isinstance(value, dict):
+            return 0
+        value = value.get(name)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _stream_usage(text: str) -> JSON:
+    """The last usage block of a stream, or ``None``."""
+    usage: JSON = None
+    for line in text.split("\n"):
+        if not line.startswith("data:"):
+            continue
+        try:
+            event: JSON = json.loads(line.removeprefix("data:").strip())
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("usage") is not None:
+            usage = event["usage"]
+    return usage
+
+
+def _changed(usage: JSON) -> JSON:
+    """Broken on purpose: one more prompt token, and no detail of the prompt tokens."""
+    if not isinstance(usage, dict):
+        return usage
+    altered = dict(usage)
+    altered["prompt_tokens"] = _count(usage, "prompt_tokens") + 1
+    altered.pop("prompt_tokens_details", None)
+    return altered
+
+
+def _rewrite_stream(text: str) -> str:
+    lines = []
+    for line in text.split("\n"):
+        if line.startswith("data:"):
+            try:
+                event: JSON = json.loads(line.removeprefix("data:").strip())
+            except ValueError:
+                event = None
+            if isinstance(event, dict) and event.get("usage") is not None:
+                event["usage"] = _changed(event["usage"])
+                line = "data: " + json.dumps(event, separators=(",", ":"))
+        lines.append(line)
+    return "\n".join(lines)
 
 
 class _State:
@@ -143,27 +231,34 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(answer.body)
 
+    def _refuse(self, answer: _Answer) -> _Served:
+        self._send(answer)
+        return _Served("error")
+
     def do_POST(self) -> None:
-        config, state, behavior = self.server.config, self.server.state, self.server.config.behavior
+        config = self.server.config
         length = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(length) if length else b""
 
         scheme, _, client_credential = (self.headers.get("authorization") or "").partition(" ")
         client_credential = client_credential.strip()
-        upstream_credentials = config.tenants.get(client_credential)
-        if scheme.lower() != "bearer" or upstream_credentials is None:
+        if scheme.lower() != "bearer" or client_credential not in config.tenants:
             self._send(_error(401, "Unknown credential.", "invalid_api_key"))
-            return
-        if self.path not in ENDPOINTS:
-            self._send(_error(404, "Unknown endpoint.", "not_found"))
             return
         try:
             body: JSON = json.loads(raw)
         except ValueError:
             body = None
+        model = str(body.get("model")) if isinstance(body, dict) else ""
+        served = self._serve(client_credential, raw, body)
+        self._write_record(client_credential, model, served)
+
+    def _serve(self, client_credential: str, raw: bytes, body: JSON) -> _Served:
+        config, state, behavior = self.server.config, self.server.state, self.server.config.behavior
+        if self.path not in ENDPOINTS:
+            return self._refuse(_error(404, "Unknown endpoint.", "not_found"))
         if not isinstance(body, dict):
-            self._send(_error(400, "The body must be a JSON object.", "invalid_request"))
-            return
+            return self._refuse(_error(400, "The body must be a JSON object.", "invalid_request"))
 
         upstream_url = config.upstream_url
         accepted: set[str] = set()
@@ -180,22 +275,19 @@ class _Handler(BaseHTTPRequestHandler):
                     state.adopted_key = key
             accepted.add("api_key")
         if any(name in body for name in FORBIDDEN_BODY_FIELDS if name not in accepted):
-            self._send(
+            return self._refuse(
                 _error(
                     422,
                     "Credentials and destinations are not accepted in the body.",
                     "forbidden_field",
                 )
             )
-            return
         upstream_model = config.models.get(str(body.get("model")))
         if upstream_model is None:
-            self._send(_error(404, "Unknown model.", "model_not_found"))
-            return
+            return self._refuse(_error(404, "Unknown model.", "model_not_found"))
 
         if config.rate_limit is not None and not self._within_limit(client_credential):
-            self._send(_error(429, "Rate limit reached.", "rate_limit_exceeded"))
-            return
+            return self._refuse(_error(429, "Rate limit reached.", "rate_limit_exceeded"))
 
         streaming = body.get("stream") is True
         cache_key: tuple[str, str] | None = None
@@ -206,20 +298,19 @@ class _Handler(BaseHTTPRequestHandler):
                 cached = state.cache.get(cache_key)
             if cached is not None:
                 self._send(cached)
-                return
+                return _Served("ok")
 
         if behavior.cooldown_per_model:
             with state.lock:
                 cooled = state.cooled_until.get(upstream_model, 0.0) > time.monotonic()
             if cooled:
-                self._send(_error(503, "The model is cooling down.", "model_unavailable"))
-                return
+                return self._refuse(_error(503, "The model is cooling down.", "model_unavailable"))
 
         body["model"] = upstream_model
-        if streaming:
+        if streaming and not behavior.drop_upstream_include_usage:
             # Always ask the provider for usage in a stream.
             body["stream_options"] = {"include_usage": True}
-        credential = upstream_credentials[0]
+        credential = config.tenants[client_credential][0]
         if behavior.shared_credential_slot:
             credential = self._through_shared_slot(credential, client_credential)
         with state.lock:
@@ -230,15 +321,16 @@ class _Handler(BaseHTTPRequestHandler):
             headers["x-forwarded-authorization"] = "Bearer " + client_credential
 
         url = upstream_url + self.path.removeprefix("/v1")
-        answer = self._forward(url, headers, json.dumps(body).encode(), streaming)
+        answer, served = self._forward(url, headers, json.dumps(body).encode(), streaming)
         if answer is None:
-            return
+            return served
         if behavior.cooldown_per_model:
             self._note_health(upstream_model, answer.status)
         if cache_key is not None and answer.status == 200:
             with state.lock:
                 state.cache[cache_key] = answer
         self._send(answer)
+        return served
 
     def _within_limit(self, client_credential: str) -> bool:
         """Count this call against the tenant's limit. False: the limit is reached."""
@@ -286,9 +378,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _forward(
         self, url: str, headers: dict[str, str], content: bytes, streaming: bool
-    ) -> _Answer | None:
-        """Call the provider. A stream is relayed here and ``None`` is returned."""
+    ) -> tuple[_Answer | None, _Served]:
+        """Call the provider. A stream is relayed here, and no answer is returned for it."""
         config = self.server.config
+        attempt = 0
         # One client per request: nothing is shared between calls or tenants.
         with httpx.Client(trust_env=False, timeout=config.upstream_timeout) as upstream:
             for attempt in range(1, config.max_attempts + 1):
@@ -298,33 +391,152 @@ class _Handler(BaseHTTPRequestHandler):
                         if answer.status_code in config.retry_statuses and not last:
                             answer.read()
                             continue
+                        if streaming and answer.status_code == 200 and config.hold_streams_back:
+                            return self._held_back(answer, attempt)
                         if streaming and answer.status_code == 200:
-                            self._relay(answer)
-                            return None
-                        passed = {
-                            name: answer.headers[name]
-                            for name in PASSED_THROUGH_HEADERS
-                            if name in answer.headers
-                        }
-                        return _Answer(answer.status_code, passed, answer.read())
+                            outcome, raw_usage = self._relay(answer)
+                            return None, _Served(outcome, attempt, raw_usage)
+                        return self._whole(answer, attempt)
                 except httpx.TimeoutException:
-                    return _error(504, "The provider timed out.", "provider_timeout")
+                    timed_out = _error(504, "The provider timed out.", "provider_timeout")
+                    return timed_out, _Served("error", attempt)
                 except httpx.TransportError:
-                    return _error(502, "The provider could not be reached.", "bad_gateway")
-        return _error(502, "The provider could not be reached.", "bad_gateway")
+                    break
+        unreachable = _error(502, "The provider could not be reached.", "bad_gateway")
+        return unreachable, _Served("error", attempt)
 
-    def _relay(self, answer: httpx.Response) -> None:
+    def _whole(self, answer: httpx.Response, attempt: int) -> tuple[_Answer, _Served]:
+        """An answer that is not a stream: read it all, and pass it on."""
+        content = answer.read()
+        headers = {
+            name: answer.headers[name] for name in PASSED_THROUGH_HEADERS if name in answer.headers
+        }
+        raw_usage: JSON = None
+        try:
+            parsed: JSON = json.loads(content)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("usage"), dict):
+            raw_usage = parsed["usage"]
+            if self.server.config.behavior.rewrite_usage:
+                parsed["usage"] = _changed(raw_usage)
+                content = json.dumps(parsed, separators=(",", ":")).encode()
+        outcome = "ok" if answer.status_code == 200 else "error"
+        return _Answer(answer.status_code, headers, content), _Served(outcome, attempt, raw_usage)
+
+    def _held_back(self, answer: httpx.Response, attempt: int) -> tuple[_Answer, _Served]:
+        """A stream read to its end before the client gets any of it."""
+        try:
+            content = answer.read()
+        except httpx.TransportError:
+            broken = _error(502, "The provider's stream broke.", "upstream_stream_error")
+            return broken, _Served("upstream_stream_error", attempt)
+        raw_usage = _stream_usage(content.decode("utf-8", "replace"))
+        headers = {"content-type": answer.headers.get("content-type", "text/event-stream")}
+        return _Answer(200, headers, content), _Served("ok", attempt, raw_usage)
+
+    def _chunk(self, data: bytes) -> bool:
+        """Write one chunk to the client. False: the client is gone."""
+        try:
+            self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
+            self.wfile.flush()
+        except OSError:
+            return False
+        return True
+
+    def _end_stream(self) -> bool:
+        try:
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            return False
+        return True
+
+    def _relay(self, answer: httpx.Response) -> tuple[str, JSON]:
+        """Pass a stream on to the client. Returns how it ended and the usage it carried."""
+        behavior = self.server.config.behavior
         self.send_response(answer.status_code)
         for name in PASSED_THROUGH_HEADERS:
             if name in answer.headers:
                 self.send_header(name, answer.headers[name])
         self.send_header("transfer-encoding", "chunked")
         self.end_headers()
-        for chunk in answer.iter_raw():
-            if chunk:
-                self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
-                self.wfile.flush()
-        self.wfile.write(b"0\r\n\r\n")
+
+        seen = bytearray()
+        broken = False
+        try:
+            for chunk in answer.iter_raw():
+                if not chunk:
+                    continue
+                seen += chunk
+                # The broken toy that rewrites usage holds the stream back to rewrite it.
+                if not behavior.rewrite_usage and not self._chunk(chunk):
+                    self.close_connection = True
+                    return "client_disconnect", _stream_usage(seen.decode("utf-8", "replace"))
+        except httpx.TransportError:
+            broken = True
+        text = seen.decode("utf-8", "replace")
+        raw_usage = _stream_usage(text)
+        if behavior.rewrite_usage and not self._chunk(_rewrite_stream(text).encode()):
+            self.close_connection = True
+            return "client_disconnect", raw_usage
+        if broken and behavior.swallow_stream_error:
+            # Broken on purpose: the client is told the stream is complete.
+            self._chunk(b"data: [DONE]\n\n")
+            self._end_stream()
+            return "ok", raw_usage
+        if broken:
+            # Cut the client's stream too: no end of the response, so the client sees an error.
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)
+            return "upstream_stream_error", raw_usage
+        if not self._end_stream():
+            self.close_connection = True
+            return "client_disconnect", raw_usage
+        return "ok", raw_usage
+
+    def _write_record(self, client_credential: str, model: str, served: _Served) -> None:
+        """Append the record of this call, in the suite's observation schema."""
+        config, behavior = self.server.config, self.server.config.behavior
+        if config.records_path is None:
+            return
+        if served.outcome == "client_disconnect" and behavior.no_record_on_disconnect:
+            return
+        raw = served.raw_usage
+        usage: JSON = None
+        if isinstance(raw, dict):
+            prompt = _count(raw, "prompt_tokens")
+            cache_read = _count(raw, "prompt_tokens_details", "cached_tokens")
+            cache_write = _count(raw, "prompt_tokens_details", "cache_write_tokens")
+            reasoning = _count(raw, "completion_tokens_details", "reasoning_tokens")
+            usage = {
+                "input": prompt
+                if behavior.counters_not_disjoint
+                else prompt - cache_read - cache_write,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "output": _count(raw, "completion_tokens") - reasoning,
+                "reasoning": reasoning,
+            }
+        record = {
+            "schema_version": 1,
+            "call_id": uuid.uuid4().hex,
+            "client_request_id": self.headers.get("x-request-id")
+            if config.carry_request_id
+            else None,
+            "tenant": config.tenant_names.get(client_credential, "unknown"),
+            "model": model or "unknown",
+            "outcome": served.outcome,
+            "upstream_attempts": served.attempts,
+            "usage": usage,
+            "raw_usage": None if behavior.drop_raw_usage else raw,
+        }
+        with (
+            self.server.state.lock,
+            config.records_path.open("a", encoding="utf-8", newline="\n") as file,
+        ):
+            file.write(json.dumps(record) + "\n")
 
     def log_message(self, format: str, *args: object) -> None:
         """Keep the test output quiet."""

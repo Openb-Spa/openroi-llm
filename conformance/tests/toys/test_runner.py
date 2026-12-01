@@ -224,7 +224,7 @@ def test_cases_report_each_way_they_can_end(tmp_path: Path) -> None:
         "USG-7": ("not_verifiable", "the profile exposes no record source"),
         "USG-6": (
             "not_verifiable",
-            "the profile maps no client model to the recorded case chat-stream-tool-call",
+            "the profile maps no client model to the recorded case error-400",
         ),
         "ERR-1": ("fail", "the case stopped on an unexpected error (RuntimeError)"),
         "ERR-3": ("fail", "the target retried an error it must not retry"),
@@ -497,10 +497,12 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
         )
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "Result: PASS (4 passed, 0 failed, 2 not applicable" in completed.stdout
+    assert (
+        "Result: PASS (11 passed, 0 failed, 2 not applicable, 3 not verifiable)" in completed.stdout
+    )
     document = json.loads(report_path.read_text(encoding="utf-8"))
     assert document["result"] == "pass"
-    assert [entry["id"] for entry in document["cases"]] == [
+    assert [entry["id"] for entry in document["cases"]][:6] == [
         "ISO-1",
         "ISO-2",
         "ISO-3",
@@ -508,6 +510,7 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
         "ISO-5",
         "ISO-6",
     ]
+    assert len(document["cases"]) == 16
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

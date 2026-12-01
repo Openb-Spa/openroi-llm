@@ -1,6 +1,12 @@
 """The fake provider: the upstream that the gateway under test talks to."""
 
-from openroi_llm_conformance.fake_provider.faults import BreakStream, Delay, Fault, RecordedError
+from openroi_llm_conformance.fake_provider.faults import (
+    BreakStream,
+    Delay,
+    Fault,
+    PaceStream,
+    RecordedError,
+)
 from openroi_llm_conformance.fake_provider.log import (
     CREDENTIAL_OR_DESTINATION_FIELDS,
     RequestRecord,
@@ -21,6 +27,7 @@ __all__ = [
     "Delay",
     "FakeProvider",
     "Fault",
+    "PaceStream",
     "RecordedError",
     "RequestRecord",
     "Route",

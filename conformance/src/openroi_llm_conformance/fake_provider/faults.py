@@ -55,7 +55,26 @@ class Delay:
         return f"delay:{self.seconds:g}"
 
 
-type Fault = RecordedError | BreakStream | Delay
+@dataclass(frozen=True, slots=True)
+class PaceStream:
+    """Send a stream slowly: wait ``seconds_between_events`` before each event but the first.
+
+    The whole stream is still sent, byte for byte. A case uses it to do
+    something while a stream is under way, such as closing the connection.
+    """
+
+    seconds_between_events: float
+
+    def __post_init__(self) -> None:
+        if self.seconds_between_events <= 0:
+            raise ValueError("seconds_between_events must be greater than zero")
+
+    @property
+    def label(self) -> str:
+        return f"pace-stream:{self.seconds_between_events:g}"
+
+
+type Fault = RecordedError | BreakStream | Delay | PaceStream
 
 
 @dataclass(slots=True)

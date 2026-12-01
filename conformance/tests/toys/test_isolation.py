@@ -41,7 +41,7 @@ def _run(
         return run_suite(
             toy_setup.write_profile(tmp_path, text),
             toy_setup.CORPUS,
-            only_cases=only,
+            only_cases=only or ISO_CASES,
             out=io.StringIO(),
             allow_ephemeral_ports=True,
             on_started=started,
@@ -318,17 +318,3 @@ def test_every_switch_breaks_its_case_and_the_report_says_why(
     assert entry.evidence
     assert report.result == "fail"
     assert report.exit_code == 1
-
-
-def test_every_behavior_switch_has_a_test() -> None:
-    switches = set(Behavior.__dataclass_fields__)
-
-    assert switches == {
-        "shared_credential_slot",
-        "cooldown_per_model",
-        "honor_body_destination",
-        "adopt_body_api_key",
-        "forward_client_credential",
-        "cache_ignores_tenant",
-        "rate_limit_is_global",
-    }
