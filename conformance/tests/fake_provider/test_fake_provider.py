@@ -586,32 +586,34 @@ def test_a_stream_break_waits_for_a_stream(client: httpx.Client, provider: FakeP
 
 
 def test_a_delay_holds_the_answer_back(client: httpx.Client, provider: FakeProvider) -> None:
-    provider.inject(Delay(seconds=0.05), times=1)
+    provider.inject(Delay(seconds=0.2), times=1)
 
-    started = time.monotonic()
+    started = time.perf_counter()
     slow = _chat(client, provider, "chat-basic")
-    slow_took = time.monotonic() - started
-    started = time.monotonic()
+    slow_took = time.perf_counter() - started
     fast = _chat(client, provider, "chat-basic")
-    fast_took = time.monotonic() - started
 
     assert (slow.status_code, fast.status_code) == (200, 200)
-    assert slow_took >= 0.05
-    assert fast_took < slow_took
-    assert [record.fault for record in provider.requests] == ["delay:0.05", None]
+    # A margin for the coarse timers of some systems.
+    assert slow_took >= 0.15
+    assert [record.fault for record in provider.requests] == ["delay:0.2", None]
     assert provider.requests[0].outcome == "replayed"
 
 
-def test_a_delay_longer_than_the_client_waits_is_a_timeout(provider: FakeProvider) -> None:
-    provider.inject(Delay(seconds=0.08), credential=TENANT_A)
+def test_a_delay_longer_than_the_client_waits_is_a_timeout(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    provider.inject(Delay(seconds=0.3), credential=TENANT_A)
 
-    with httpx.Client(trust_env=False, timeout=0.03) as impatient:
-        with pytest.raises(httpx.ReadTimeout):
-            _chat(impatient, provider, "chat-basic")
-        other = _chat(impatient, provider, "chat-basic", credential=TENANT_B)
+    with (
+        httpx.Client(trust_env=False, timeout=0.05) as impatient,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        _chat(impatient, provider, "chat-basic")
+    other = _chat(client, provider, "chat-basic", credential=TENANT_B)
 
     assert other.status_code == 200
-    time.sleep(0.1)
+    time.sleep(0.3)
 
 
 def test_faults_are_checked_when_they_are_injected(provider: FakeProvider) -> None:

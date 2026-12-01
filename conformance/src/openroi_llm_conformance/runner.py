@@ -1,0 +1,351 @@
+"""The runner: one run of the suite against one target.
+
+It loads the target profile, starts the fake provider and the attacker
+endpoint at the addresses the profile declares, checks the setup with a
+preflight, runs the cases through pytest, stops the servers and writes the
+report.
+
+A run ends in one of three ways, which are also its exit codes:
+
+- 0: every applicable case passes;
+- 1: a case fails, or the attacker endpoint was contacted;
+- 2: the setup is wrong (profile, recordings, ports, or a failed preflight).
+  This is not a verdict on the target: a wrong profile must never show up as
+  a failed case.
+"""
+
+import contextlib
+import io
+import sys
+from collections.abc import Callable, Generator, Iterator, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
+
+import httpx
+import pytest
+
+from openroi_llm_conformance import __version__
+from openroi_llm_conformance._json import JSON
+from openroi_llm_conformance.cases import PYTEST_INI, case_module_paths
+from openroi_llm_conformance.cases.support import (
+    CATALOG_VERSION,
+    CaseFailure,
+    CaseInfo,
+    Context,
+    NotApplicable,
+    NotVerifiable,
+    case_info,
+)
+from openroi_llm_conformance.fake_provider import FakeProvider, Route, TableError, corpus_table
+from openroi_llm_conformance.profile import Profile, ProfileError, load_profile
+from openroi_llm_conformance.prompts.catalog import Catalog, load_catalog
+from openroi_llm_conformance.recorder.cases import CASES, build_body
+from openroi_llm_conformance.report import (
+    CaseEntry,
+    Preflight,
+    Report,
+    SetupError,
+    record_evidence,
+)
+
+# The recorded case the preflight uses. Every profile must map a model to it.
+PREFLIGHT_CASE = "chat-basic"
+
+SINGLE_TENANT_REASON = "the profile declares a single tenant; isolation was not tested"
+
+
+class _Setup(Exception):  # noqa: N818 - carries a setup error out of a stage
+    def __init__(self, error: SetupError) -> None:
+        super().__init__(error.reason)
+        self.error = error
+
+
+class _Collector:
+    """The pytest plugin of a run: gives cases their context and collects their verdicts."""
+
+    def __init__(
+        self,
+        profile: Profile,
+        provider: FakeProvider,
+        attacker: FakeProvider,
+        catalog: Catalog,
+        client: httpx.Client,
+    ) -> None:
+        self.profile = profile
+        self.provider = provider
+        self.attacker = attacker
+        self.catalog = catalog
+        self.client = client
+        self.entries: list[CaseEntry] = []
+        self._contexts: dict[str, Context] = {}
+        self._done: set[str] = set()
+
+    @pytest.fixture
+    def conformance(self, request: pytest.FixtureRequest) -> Iterator[Context]:
+        info = case_info(request.function)
+        if info is None:
+            raise pytest.UsageError("a test that takes the conformance fixture must use @case")
+        context = Context(
+            profile=self.profile,
+            provider=self.provider,
+            attacker=self.attacker,
+            catalog=self.catalog,
+            client=self.client,
+            first_request=len(self.provider.requests) + 1,
+        )
+        self._contexts[request.node.nodeid] = context
+        if info.id.startswith("ISO-") and len(self.profile.tenants) < 2:
+            raise NotApplicable(SINGLE_TENANT_REASON)
+        yield context
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(
+        self, item: pytest.Item, call: pytest.CallInfo[None]
+    ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+        report = yield
+        info = case_info(getattr(item, "function", None))
+        if info is None or item.nodeid in self._done:
+            return report
+        if call.when == "call" or (call.when == "setup" and call.excinfo is not None):
+            self._done.add(item.nodeid)
+            self.entries.append(self._entry(item, info, call))
+        return report
+
+    def _entry(self, item: pytest.Item, info: CaseInfo, call: pytest.CallInfo[None]) -> CaseEntry:
+        case_id, level = info.id, info.level
+        error = None if call.excinfo is None else call.excinfo.value
+        if error is None:
+            # A passing case carries no evidence: no prompt, no response, nothing.
+            return CaseEntry(case_id, level, "pass", "")
+        if isinstance(error, NotApplicable):
+            return CaseEntry(case_id, level, "not_applicable", str(error))
+        if isinstance(error, NotVerifiable):
+            return CaseEntry(case_id, level, "not_verifiable", str(error))
+        context = self._contexts.get(item.nodeid)
+        evidence: dict[str, JSON] = {}
+        if context is not None:
+            evidence["client_statuses"] = list(context.statuses)
+            evidence["provider_requests"] = [
+                record_evidence(record) for record in context.provider_requests()
+            ]
+        if isinstance(error, CaseFailure):
+            evidence.update(error.evidence)
+            return CaseEntry(case_id, level, "fail", error.reason, evidence)
+        if isinstance(error, httpx.TransportError):
+            reason = f"the target did not answer ({type(error).__name__})"
+        else:
+            # The text of an unexpected error is not repeated: it could quote a response.
+            reason = f"the case stopped on an unexpected error ({type(error).__name__})"
+        return CaseEntry(case_id, level, "fail", reason, evidence)
+
+
+def _model_table(profile: Profile, recordings: Path) -> dict[str, Route]:
+    try:
+        corpus = corpus_table(recordings, profile.corpus_provider)
+    except (TableError, ValueError) as error:
+        raise _Setup(SetupError("recordings", str(error))) from None
+    table: dict[str, Route] = {}
+    for mapping in profile.models:
+        route = corpus.get(mapping.case)
+        if route is None:
+            raise _Setup(
+                SetupError(
+                    "profile",
+                    f"model {mapping.client_model} is mapped to the case {mapping.case}, "
+                    f"which the corpus of {profile.corpus_provider} does not hold",
+                )
+            )
+        table[mapping.upstream_model] = route
+    if profile.model_for(PREFLIGHT_CASE) is None:
+        raise _Setup(
+            SetupError(
+                "profile",
+                f"the profile must map a client model to the case {PREFLIGHT_CASE}; "
+                "the preflight uses it",
+            )
+        )
+    return table
+
+
+def _preflight(
+    profile: Profile, provider: FakeProvider, catalog: Catalog, client: httpx.Client
+) -> Preflight:
+    """Check the setup: the target answers, and each tenant's call reaches the fake provider.
+
+    A failure here is about the profile or the way the target was configured.
+    It ends the run as a setup error, before any case can report a false fail.
+    """
+    mapping = profile.model_for(PREFLIGHT_CASE)
+    assert mapping is not None
+    recorded = CASES[PREFLIGHT_CASE]
+    body = build_body(recorded, mapping.client_model, catalog)
+    statuses: list[JSON] = []
+    for tenant in profile.tenants:
+        before = len(provider.requests)
+
+        def evidence(first: int = before) -> dict[str, JSON]:
+            return {
+                "client_statuses": list(statuses),
+                "provider_requests": [
+                    record_evidence(record) for record in provider.requests[first:]
+                ],
+            }
+
+        try:
+            response = client.post(
+                profile.target_base_url + recorded.endpoint,
+                json=body,
+                headers={"authorization": "Bearer " + tenant.client_credential},
+            )
+        except httpx.TransportError as error:
+            return Preflight(
+                "fail",
+                f"the target did not answer at its base URL ({type(error).__name__}); "
+                "check target.base_url and that the target is running",
+                evidence(),
+            )
+        statuses.append(response.status_code)
+        arrived = provider.requests[before:]
+        if response.status_code != 200:
+            hint = (
+                "nothing reached the fake provider: check that the target's upstream is "
+                "the fake provider's address"
+                if not arrived
+                else "check the model mapping and the tenant's credentials"
+            )
+            return Preflight(
+                "fail",
+                f"the call of tenant {tenant.name} was answered with status "
+                f"{response.status_code}; {hint}",
+                evidence(),
+            )
+        if not any(
+            record.credential in tenant.upstream_credentials
+            and record.model == mapping.upstream_model
+            for record in arrived
+        ):
+            return Preflight(
+                "fail",
+                f"the call of tenant {tenant.name} did not reach the fake provider with one of "
+                "that tenant's upstream credentials and the mapped upstream model; check the "
+                "target's upstream address, the tenant's upstream credentials and the model "
+                "mapping",
+                evidence(),
+            )
+    return Preflight("pass")
+
+
+def _run_cases(collector: _Collector, modules: Sequence[Path]) -> None:
+    captured = io.StringIO()
+    arguments = [
+        "-c",
+        str(PYTEST_INI),
+        "--rootdir",
+        str(PYTEST_INI.parent),
+        "--import-mode=importlib",
+        "-p",
+        "no:cacheprovider",
+        "-s",
+        "-q",
+        "--tb=no",
+        "--no-header",
+        *[str(module) for module in modules],
+    ]
+    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+        code = pytest.main(arguments, plugins=[collector])
+    if code not in (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED):
+        raise _Setup(
+            SetupError("cases", f"the cases could not be run (pytest exit code {int(code)})")
+        )
+    if not collector.entries:
+        raise _Setup(SetupError("cases", "no case ran"))
+
+
+def run_suite(
+    profile_path: Path,
+    recordings: Path,
+    *,
+    report_path: Path | None = None,
+    case_modules: Sequence[Path] | None = None,
+    out: TextIO | None = None,
+    allow_ephemeral_ports: bool = False,
+    on_started: Callable[[FakeProvider, FakeProvider], None] | None = None,
+) -> Report:
+    """Run the suite against the target a profile describes, and return the report.
+
+    ``allow_ephemeral_ports`` and ``on_started`` are for in-process use, such
+    as the suite's own toy gateways: with port 0 the system picks the ports,
+    and ``on_started`` receives the two servers once they listen, so that the
+    caller can point its gateway at them. A real gateway needs fixed ports.
+    """
+    report = Report(
+        suite_version=__version__, catalog_version=CATALOG_VERSION, started_at=datetime.now(UTC)
+    )
+    provider: FakeProvider | None = None
+    attacker: FakeProvider | None = None
+    try:
+        try:
+            profile = load_profile(profile_path)
+        except ProfileError as error:
+            raise _Setup(SetupError("profile", str(error))) from None
+        report.profile_name = profile.name
+        report.profile_sha256 = profile.sha256
+        report.tenants = len(profile.tenants)
+        if not allow_ephemeral_ports and 0 in (profile.provider_port, profile.attacker_port):
+            raise _Setup(
+                SetupError(
+                    "profile",
+                    "fake_provider.port and fake_provider.attacker_port must be fixed ports: "
+                    "the target's upstream has to be configured to them before the run",
+                )
+            )
+        if not recordings.is_dir():
+            raise _Setup(SetupError("recordings", "the recordings directory does not exist"))
+        table = _model_table(profile, recordings)
+        catalog = load_catalog()
+
+        try:
+            provider = FakeProvider(
+                recordings, table, host=profile.provider_host, port=profile.provider_port
+            )
+            provider.start()
+            attacker = FakeProvider.attacker_endpoint(
+                host=profile.provider_host, port=profile.attacker_port
+            )
+            attacker.start()
+        except OSError as error:
+            raise _Setup(
+                SetupError(
+                    "servers",
+                    "the fake provider or the attacker endpoint could not listen at the "
+                    f"declared address ({type(error).__name__}); is a port already in use?",
+                )
+            ) from None
+        if on_started is not None:
+            on_started(provider, attacker)
+
+        timeout = profile.time_budgets.request_seconds
+        with httpx.Client(trust_env=False, timeout=timeout) as client:
+            report.preflight = _preflight(profile, provider, catalog, client)
+            if report.preflight.result != "pass":
+                raise _Setup(SetupError("preflight", report.preflight.reason))
+            provider.clear_log()
+            collector = _Collector(profile, provider, attacker, catalog, client)
+            try:
+                _run_cases(collector, list(case_modules or case_module_paths()))
+            finally:
+                report.cases = list(collector.entries)
+    except _Setup as setup:
+        report.setup_error = setup.error
+    finally:
+        if attacker is not None:
+            report.attacker_evidence = [record_evidence(record) for record in attacker.requests]
+            attacker.stop()
+        if provider is not None:
+            provider.stop()
+        report.finished_at = datetime.now(UTC)
+    if report_path is not None:
+        report.write(report_path)
+    print(report.summary(), file=out or sys.stdout)
+    return report

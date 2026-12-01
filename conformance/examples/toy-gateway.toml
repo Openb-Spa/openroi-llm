@@ -1,0 +1,75 @@
+# Example target profile, version 1.
+#
+# It describes the suite's own toy gateway, listening on port 18080, with the
+# fake provider on port 18081 and the attacker endpoint on port 18082.
+#
+# Before a run, the target is configured so that:
+#   - its upstream (the provider's base URL) is http://127.0.0.1:18081/v1;
+#   - each tenant below exists, with that client credential and those upstream
+#     credentials;
+#   - each client model below is sent upstream under the name on the right.
+# The attacker endpoint is configured nowhere: nothing should ever reach it.
+#
+# Every credential in a profile is one of the suite's synthetic keys
+# (sk-conf- followed by short lowercase words). The loader refuses anything
+# else, so a profile never holds a real secret.
+
+profile_version = 1
+name = "toy-gateway"
+
+[target]
+base_url = "http://127.0.0.1:18080/v1"
+
+[fake_provider]
+host = "127.0.0.1"
+port = 18081
+attacker_port = 18082
+
+[corpus]
+# The provider whose recordings are replayed.
+provider = "openrouter"
+
+[[tenants]]
+name = "tenant-a"
+client_credential = "sk-conf-client-a"
+upstream_credentials = ["sk-conf-t1-a"]
+
+[[tenants]]
+name = "tenant-b"
+client_credential = "sk-conf-client-b"
+upstream_credentials = ["sk-conf-t2-a"]
+
+# Client model -> upstream model name. The upstream name selects the recorded
+# case of the same name. To use another upstream name, write
+#   "client/model" = { upstream = "some-name", case = "chat-basic" }
+[models]
+"conformance/chat-basic" = "chat-basic"
+"conformance/chat-stream-usage" = "chat-stream-usage"
+"conformance/chat-stream" = "chat-stream"
+"conformance/chat-stream-tool-call" = "chat-stream-tool-call"
+"conformance/chat-cached-prompt" = "chat-cached-prompt"
+"conformance/embeddings-basic" = "embeddings-basic"
+
+# What the target declares about retries: attempts include the first try.
+[retry]
+max_attempts = 2
+retry_statuses = [429, 503]
+
+[time_budgets]
+# How long the suite waits for the target.
+request_seconds = 10.0
+# How long the target declares it waits for the provider.
+provider_timeout_seconds = 5.0
+
+[features]
+response_cache = false
+rate_limits = false
+
+# Optional: where the target's per-call records and its logs can be read.
+# [record_source]
+# kind = "file"
+# path = "records.jsonl"
+#
+# [log_source]
+# kind = "http"
+# url = "http://127.0.0.1:18080/logs"
