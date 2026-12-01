@@ -15,6 +15,9 @@ TENANTS = {
 MODELS = {
     "conformance/chat-basic": "chat-basic",
     "conformance/chat-stream-usage": "chat-stream-usage",
+    "conformance/chat-stream": "chat-stream",
+    "conformance/chat-stream-tool-call": "chat-stream-tool-call",
+    "conformance/chat-cached-prompt": "chat-cached-prompt",
     "conformance/embeddings-basic": "embeddings-basic",
 }
 
@@ -23,6 +26,12 @@ MODELS = {
 # slow machine, and short enough for ISO-6 to wait one window out.
 RATE_LIMIT_REQUESTS = 3
 RATE_LIMIT_WINDOW_SECONDS = 1.0
+
+# The name of the record file, next to the profile, when the toy writes records.
+RECORDS_FILE = "records.jsonl"
+# How long the profile lets a record take to appear. The toy writes it as the call
+# ends; the margin is for a busy machine, and a missing record still fails in time.
+RECORD_SECONDS = 2.0
 
 
 def free_port() -> int:
@@ -39,16 +48,24 @@ def toy(
     behavior: Behavior | None = None,
     response_cache: bool = False,
     rate_limits: bool = False,
+    records_path: Path | None = None,
+    carry_request_id: bool = True,
+    hold_streams_back: bool = False,
+    models: dict[str, str] | None = None,
 ) -> ToyGateway:
     """A toy gateway that knows the first ``tenants`` tenants. Not started yet."""
-    known = dict(list(TENANTS.values())[:tenants])
+    chosen = list(TENANTS.items())[:tenants]
     return ToyGateway(
         ToyConfig(
             upstream_url=upstream_url,
-            tenants=known,
-            models=dict(MODELS),
+            tenants={client: upstream for _, (client, upstream) in chosen},
+            tenant_names={client: name for name, (client, _) in chosen},
+            models=dict(MODELS if models is None else models),
             response_cache=response_cache,
             rate_limit=(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS) if rate_limits else None,
+            records_path=records_path,
+            carry_request_id=carry_request_id,
+            hold_streams_back=hold_streams_back,
             behavior=behavior or Behavior(),
         )
     )
@@ -64,12 +81,20 @@ def profile_text(
     upstream_credentials: dict[str, str] | None = None,
     response_cache: bool = False,
     rate_limits: bool = False,
+    records: bool = False,
+    normalization: str | None = None,
     extra: str = "",
 ) -> str:
     """The text of a profile for the toy gateway."""
     lines = [
         "profile_version = 1",
         'name = "toy-gateway-test"',
+    ]
+    if records:
+        lines.append(f'record_source = {{ kind = "file", path = "{RECORDS_FILE}" }}')
+    if normalization is not None:
+        lines.append(f'usage = {{ normalization = "{normalization}" }}')
+    lines += [
         "[target]",
         f'base_url = "{target_url}"',
         "[fake_provider]",
@@ -87,6 +112,10 @@ def profile_text(
         # Generous on purpose: the broken toy of ISO-2 fails by refusing calls, not by
         # being slow, and a tight bound would make the correct toy fail on a busy machine.
         "isolation_extra_latency_seconds = 2.0",
+    ]
+    if records:
+        lines.append(f"record_seconds = {RECORD_SECONDS}")
+    lines += [
         "[features]",
         f"response_cache = {str(response_cache).lower()}",
         f"rate_limits = {str(rate_limits).lower()}",

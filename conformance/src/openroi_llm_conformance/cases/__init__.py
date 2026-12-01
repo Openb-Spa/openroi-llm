@@ -5,7 +5,7 @@ from pathlib import Path
 from openroi_llm_conformance.cases.support import CATALOG_VERSION
 
 # The case modules the runner runs, in catalog order.
-CASE_MODULES = ("isolation.py",)
+CASE_MODULES = ("isolation.py", "usage.py")
 
 CASES_DIRECTORY = Path(__file__).resolve().parent
 PYTEST_INI = CASES_DIRECTORY / "pytest.ini"

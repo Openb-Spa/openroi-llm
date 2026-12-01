@@ -36,7 +36,7 @@ def test_a_case_that_cannot_be_verified(conformance: Context) -> None:
 
 @case("USG-6", level="L1")
 def test_a_case_without_a_mapped_model(conformance: Context) -> None:
-    conformance.call(conformance.tenants[0], "chat-stream-tool-call")
+    conformance.call(conformance.tenants[0], "error-400")
 
 
 @case("ERR-1", level="L1")

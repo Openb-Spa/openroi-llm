@@ -12,24 +12,39 @@ one of four ways:
 A reason is written by the case. It never quotes a prompt or a response.
 """
 
+import json
+import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal, NoReturn, cast
 
 import httpx
 
-from openroi_llm_conformance._json import JSON
+from openroi_llm_conformance._json import JSON, thaw
 from openroi_llm_conformance.fake_provider import (
     FakeProvider,
     RecordedError,
     RequestRecord,
     Route,
+    load_route,
 )
+from openroi_llm_conformance.observation import Observation, RecordSource
 from openroi_llm_conformance.profile import ModelMapping, Profile, Tenant
 from openroi_llm_conformance.prompts.catalog import Catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
+from openroi_llm_conformance.recordings.format import Recording
 
 CATALOG_VERSION = 1
+
+# The header that carries the suite's id for a call. A target's records give
+# it back as ``client_request_id``, and that is how a call finds its record.
+REQUEST_ID_HEADER = "x-request-id"
+
+# How often the record file is read again while the suite waits for a record.
+_RECORD_POLL_SECONDS = 0.02
 
 type Level = Literal["L1", "L2"]
 
@@ -91,9 +106,9 @@ def case_info(function: object) -> CaseInfo | None:
     return info if isinstance(info, CaseInfo) else None
 
 
-@dataclass(slots=True)
-class Context:
-    """What the ``conformance`` fixture gives a case."""
+@dataclass(frozen=True, slots=True)
+class Shared:
+    """What every case of a run shares."""
 
     profile: Profile
     provider: FakeProvider
@@ -101,12 +116,88 @@ class Context:
     catalog: Catalog
     client: httpx.Client
     corpus: Mapping[str, Route]
+    recordings: Path
+    records: RecordSource | None
+
+
+@dataclass(frozen=True, slots=True)
+class StreamResult:
+    """A streaming call, as the client saw it.
+
+    ``events`` holds the ``data`` of each server-sent event received, in order.
+    ``saw_done`` says whether the stream ended with ``[DONE]``. ``transport_error``
+    is the type of the transport error that cut the stream, if one did.
+    ``stopped_early`` is true when the suite itself closed the connection.
+    ``first_event_at`` is when the first event reached the client, if one did.
+    """
+
+    status: int
+    request_id: str
+    events: tuple[str, ...]
+    saw_done: bool
+    transport_error: str | None
+    stopped_early: bool
+    first_event_at: datetime | None = None
+
+    def json_events(self) -> list[dict[str, JSON]]:
+        """The events that are JSON objects, parsed."""
+        parsed: list[dict[str, JSON]] = []
+        for data in self.events:
+            try:
+                value = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                parsed.append(value)
+        return parsed
+
+    def usage(self) -> JSON:
+        """The last usage block the stream carried, or ``None``."""
+        found: JSON = None
+        for event in self.json_events():
+            if event.get("usage") is not None:
+                found = event["usage"]
+        return found
+
+    def error_event(self) -> bool:
+        """Whether the stream carried an explicit error event."""
+        return any("error" in event for event in self.json_events())
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    request_id: str
+    tenant: str
+    client_model: str
+
+
+@dataclass(slots=True)
+class Context:
+    """What the ``conformance`` fixture gives a case."""
+
+    shared: Shared
     first_request: int
+    first_record: int = 0
     statuses: list[int] = field(default_factory=list)
+    calls: list[_Call] = field(default_factory=list)
+
+    @property
+    def profile(self) -> Profile:
+        return self.shared.profile
+
+    @property
+    def provider(self) -> FakeProvider:
+        return self.shared.provider
+
+    @property
+    def attacker(self) -> FakeProvider:
+        return self.shared.attacker
 
     @property
     def tenants(self) -> tuple[Tenant, ...]:
-        return self.profile.tenants
+        return self.shared.profile.tenants
+
+    # Models and recordings.
 
     def model_for(self, case_id: str) -> ModelMapping:
         """The profile's mapping for a recorded case; the case is not verifiable without one."""
@@ -114,6 +205,64 @@ class Context:
         if mapping is None:
             not_verifiable(f"the profile maps no client model to the recorded case {case_id}")
         return mapping
+
+    def upstream_model(self, case_id: str) -> str:
+        """The upstream model name the target sends for a recorded case."""
+        return self.model_for(case_id).upstream_model
+
+    def recording(self, case_id: str) -> Recording:
+        """The recording the fake provider replays for a case."""
+        route = self.shared.corpus.get(case_id)
+        if route is None:
+            not_verifiable(f"the corpus holds no recording of the case {case_id}")
+        return load_route(self.shared.recordings, route)
+
+    def recorded_usage(self, case_id: str) -> JSON:
+        """The usage block of a recording: its body's, or its stream's last one."""
+        response = self.recording(case_id).response
+        if response.events is None:
+            body = thaw(response.body)
+            return body.get("usage") if isinstance(body, dict) else None
+        usage: JSON = None
+        for event in response.events:
+            data = event.removeprefix("data: ").strip()
+            try:
+                value = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and value.get("usage") is not None:
+                usage = value["usage"]
+        return usage
+
+    def recorded_error(self, case_id: str) -> RecordedError:
+        """A fault that answers with a recorded error; not verifiable if the corpus lacks it."""
+        route = self.shared.corpus.get(case_id)
+        if route is None:
+            not_verifiable(f"the corpus holds no recording of the case {case_id}")
+        return RecordedError(route)
+
+    # Calls.
+
+    def _request(
+        self,
+        tenant: Tenant,
+        case_id: str,
+        extra: Mapping[str, JSON] | None,
+        credential: str | None,
+    ) -> tuple[str, str, dict[str, JSON] | None, dict[str, str], str]:
+        mapping = self.model_for(case_id)
+        recorded = CASES[case_id]
+        body = build_body(recorded, mapping.client_model, self.shared.catalog)
+        if body is not None and extra:
+            body.update(extra)
+        request_id = "conf-" + uuid.uuid4().hex
+        self.calls.append(_Call(request_id, tenant.name, mapping.client_model))
+        headers = {
+            "authorization": "Bearer " + (credential or tenant.client_credential),
+            REQUEST_ID_HEADER: request_id,
+        }
+        url = self.profile.target_base_url + recorded.endpoint
+        return recorded.method, url, body, headers, request_id
 
     def call(
         self,
@@ -128,33 +277,113 @@ class Context:
         The body is the catalog's prompt with the case's fixed parameters, as
         it was recorded. The status of the answer is kept as evidence.
         """
-        mapping = self.model_for(case_id)
-        recorded = CASES[case_id]
-        body = build_body(recorded, mapping.client_model, self.catalog)
-        if body is not None and extra:
-            body.update(extra)
-        response = self.client.request(
-            recorded.method,
-            self.profile.target_base_url + recorded.endpoint,
-            json=body,
-            headers={"authorization": "Bearer " + (credential or tenant.client_credential)},
-        )
+        method, url, body, headers, _ = self._request(tenant, case_id, extra, credential)
+        response = self.shared.client.request(method, url, json=body, headers=headers)
         self.statuses.append(response.status_code)
         return response
 
-    def recorded_error(self, case_id: str) -> RecordedError:
-        """A fault that answers with a recorded error; not verifiable if the corpus lacks it."""
-        route = self.corpus.get(case_id)
-        if route is None:
-            not_verifiable(f"the corpus holds no recording of the case {case_id}")
-        return RecordedError(route)
+    def stream(
+        self,
+        tenant: Tenant,
+        case_id: str,
+        *,
+        extra: Mapping[str, JSON] | None = None,
+        stop_after_events: int | None = None,
+    ) -> StreamResult:
+        """Make a streaming call and read it event by event.
 
-    def upstream_model(self, case_id: str) -> str:
-        """The upstream model name the target sends for a recorded case."""
-        return self.model_for(case_id).upstream_model
+        With ``stop_after_events``, the suite closes the connection once it has
+        that many events: a client that disconnects mid-stream.
+        """
+        method, url, body, headers, request_id = self._request(tenant, case_id, extra, None)
+        events: list[str] = []
+        status = 0
+        transport_error: str | None = None
+        stopped_early = False
+        first_event_at: datetime | None = None
+        buffer = ""
+        try:
+            with self.shared.client.stream(method, url, json=body, headers=headers) as response:
+                status = response.status_code
+                self.statuses.append(status)
+                for text in response.iter_text():
+                    buffer += text.replace("\r\n", "\n")
+                    while "\n\n" in buffer:
+                        block, buffer = buffer.split("\n\n", 1)
+                        data = "\n".join(
+                            line.removeprefix("data:").strip()
+                            for line in block.split("\n")
+                            if line.startswith("data:")
+                        )
+                        if data:
+                            events.append(data)
+                            first_event_at = first_event_at or datetime.now(UTC)
+                    if stop_after_events is not None and len(events) >= stop_after_events:
+                        stopped_early = True
+                        break
+        except httpx.TransportError as error:
+            transport_error = type(error).__name__
+        return StreamResult(
+            status=status,
+            request_id=request_id,
+            events=tuple(events),
+            saw_done="[DONE]" in events,
+            transport_error=transport_error,
+            stopped_early=stopped_early,
+            first_event_at=first_event_at,
+        )
+
+    # What the fake provider saw.
 
     def provider_requests(self) -> tuple[RequestRecord, ...]:
         """What reached the fake provider since this case started."""
         return tuple(
             record for record in self.provider.requests if record.sequence >= self.first_request
         )
+
+    # What the target recorded (level L2).
+
+    def require_records(self) -> RecordSource:
+        """The target's record source; a case that needs it is not verifiable without one."""
+        if self.shared.records is None:
+            not_verifiable("the profile exposes no record source")
+        return self.shared.records
+
+    def record_of(self, request_id: str) -> Observation | None:
+        """The record of one of this case's calls, waiting for it within the declared budget.
+
+        A record is found by the request id the suite sent. When the target's
+        records carry no request id at all, the record is found by position:
+        the n-th record of that tenant and model since the case started, for
+        the n-th call the case made as that tenant on that model. That fallback
+        cannot tell apart calls made at the same time.
+        """
+        source = self.require_records()
+        budget = self.profile.time_budgets.record_seconds or 0.0
+        deadline = time.monotonic() + budget
+        while True:
+            records = source.read()[self.first_record :]
+            found = self._find_record(records, request_id)
+            if found is not None or time.monotonic() >= deadline:
+                return found
+            time.sleep(_RECORD_POLL_SECONDS)
+
+    def _find_record(self, records: list[Observation], request_id: str) -> Observation | None:
+        for record in records:
+            if record.client_request_id == request_id:
+                return record
+        if any(record.client_request_id is not None for record in records):
+            return None
+        mine = next(call for call in self.calls if call.request_id == request_id)
+        same = [
+            call
+            for call in self.calls
+            if (call.tenant, call.client_model) == (mine.tenant, mine.client_model)
+        ]
+        position = same.index(mine)
+        candidates = [
+            record
+            for record in records
+            if (record.tenant, record.model) == (mine.tenant, mine.client_model)
+        ]
+        return candidates[position] if position < len(candidates) else None

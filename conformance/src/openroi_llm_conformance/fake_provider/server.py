@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +37,7 @@ from openroi_llm_conformance.fake_provider.faults import (
     Delay,
     Fault,
     Injection,
+    PaceStream,
     RecordedError,
 )
 from openroi_llm_conformance.fake_provider.log import (
@@ -71,6 +72,7 @@ class _Plan:
     events: tuple[bytes, ...] | None
     delay: float
     break_after: int | None
+    event_delay: float = 0.0
 
 
 def _own_answer(status: int, code: str, message: str) -> _Plan:
@@ -173,6 +175,8 @@ class _Handler(BaseHTTPRequestHandler):
         for index, event in enumerate(plan.events):
             if plan.break_after is not None and index >= plan.break_after:
                 break
+            if plan.event_delay and index:
+                time.sleep(plan.event_delay)
             self.wfile.write(f"{len(event):X}\r\n".encode() + event + b"\r\n")
             self.wfile.flush()
         if plan.break_after is None:
@@ -458,7 +462,7 @@ class FakeProvider:
             plan = _replay(recording, delay=0.0, break_after=None, marker=marker)
             return "replayed", None, plan
         fault = injection.fault
-        if isinstance(fault, BreakStream) and recording.response.events is None:
+        if isinstance(fault, BreakStream | PaceStream) and recording.response.events is None:
             # Not a stream: the fault does not apply, and is left for a request it fits.
             plan = _replay(recording, delay=0.0, break_after=None, marker=marker)
             return "replayed", None, plan
@@ -469,6 +473,9 @@ class FakeProvider:
         if isinstance(fault, BreakStream):
             plan = _replay(recording, delay=0.0, break_after=fault.after_events)
             return "broken-stream", fault.label, plan
+        if isinstance(fault, PaceStream):
+            plan = _replay(recording, delay=0.0, break_after=None)
+            return "replayed", fault.label, replace(plan, event_delay=fault.seconds_between_events)
         assert isinstance(fault, Delay)
         plan = _replay(recording, delay=fault.seconds, break_after=None, marker=marker)
         return "replayed", fault.label, plan

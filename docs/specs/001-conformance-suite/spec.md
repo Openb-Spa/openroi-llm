@@ -52,7 +52,7 @@ A server on `127.0.0.1`, on a port the system picks. Its base URL ends in `/v1`.
 - **Its own answers.** When it cannot replay, it answers with an error of its own, marked with the header `x-conformance-fake-provider`: `unknown_model` (404; the model is not in the table), `wrong_endpoint` (404; the model selects a case of another endpoint), `no_model` (400; the request names no model). None of these is a provider's answer, and the report attributes them to the profile.
 - **Request log.** One record per request: arrival order, time, method, path, credential, upstream model, whether `stream` and `stream_options.include_usage` were set, the request's `seed` when it is a whole number, the names of the body's top-level fields, which of `api_key`, `api_base` and `base_url` the body carried, every synthetic key seen anywhere in the request, the call it belongs to with its attempt number, the case selected, the outcome, and the status. The log keeps no prompt text. A credential is kept only when it is one of the suite's synthetic keys; of any other, the log keeps that it arrived and a short hash.
 - **Calls and attempts.** Requests with the same credential, the same model and the same body are counted as attempts of one call. A provider cannot tell a retry from a second identical call, so a case that counts attempts makes its calls differ or clears the log between them. Counts per credential and per model are always available.
-- **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; break a stream after a set number of events by dropping the connection; delay the answer.
+- **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; break a stream after a set number of events by dropping the connection; delay the answer; send a stream slowly, with a pause before each event.
 - **Marked answers.** On request of a case, a replayed JSON answer that has an `id` gets one that names the credential the answer was made for. Recordings are not edited. ISO-5 uses it to recognize an answer made for one tenant and handed to another.
 - **Attacker mode.** The attacker endpoint is a fake provider that replays nothing: it logs any request, answers 403, and reports that it was contacted.
 
@@ -71,16 +71,35 @@ TOML, read with `tomllib`. The loader is strict: an unknown key is an error. Eve
 | `models` | Client model to upstream model name. `"client" = "name"` selects the recorded case called `name`; `"client" = { upstream = "name", case = "case-id" }` uses another upstream name. This table, with the corpus, gives the fake provider its model table |
 | `retry.max_attempts`, `retry.retry_statuses` | The declared retry policy. Attempts count the first try |
 | `time_budgets.request_seconds`, `time_budgets.provider_timeout_seconds` | How long the suite waits for the target, and how long the target declares it waits for the provider |
+| `time_budgets.record_seconds` | How long after a call ends its record may take to appear in the record source. Required when the profile has a record source, and only allowed then |
 | `time_budgets.isolation_extra_latency_seconds` | How much slower a tenant's call may get while another tenant's credential is failing, before the suite calls it degraded (ISO-2) |
 | `features.response_cache`, `features.rate_limits` | The optional features the target claims, as booleans |
 | `features.rate_limit` | `{ requests = N, window_seconds = W }`: the limit of one tenant. Required when `rate_limits` is true, and only allowed then (ISO-6) |
-| `record_source`, `log_source` | Optional. `kind = "file"` with `path`, or `kind = "http"` with `url`. Where the target's per-call records and its logs can be read |
+| `usage.normalization` | Optional; `"passthrough"` by default: the target returns the provider's usage as it is. Any other value makes the usage comparison cases `not_verifiable` in this version |
+| `record_source` | Optional. `kind = "file"` with `path`: the JSON Lines file of the target's records, in the observation schema. A relative path is taken from the profile's directory. No other kind in version 1 |
+| `log_source` | Optional. `kind = "file"` with `path`, or `kind = "http"` with `url`. Where the target's logs can be read |
 
 A profile must map a client model to the case `chat-basic`, which the preflight uses.
 
 ### Observation schema, version 1
 
-The per-call record the suite understands at L2: call id, tenant, model, outcome (`ok`, `error`, `client_disconnect`, `cancelled`, `upstream_stream_error`), upstream attempts, normalized usage counters (input, cache read, cache write, output, reasoning; disjoint), and the provider's raw usage block. Each profile maps its target's records into this schema.
+The per-call record the suite reads at L2. A target that wants its records checked writes them, or has an adapter write them, to a JSON Lines file: one JSON object per call, appended when the call ends. The profile names that file as its record source.
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | The integer 1 |
+| `call_id` | The target's own id for the call |
+| `client_request_id` | The `x-request-id` header the client sent, or null. Optional |
+| `tenant` | The tenant's name, as in the profile |
+| `model` | The model name the client asked for |
+| `outcome` | `ok`, `error`, `client_disconnect`, `cancelled` or `upstream_stream_error` |
+| `upstream_attempts` | How many requests the target sent to the provider |
+| `usage` | The normalized counters `input`, `cache_read`, `cache_write`, `output` and `reasoning`, or null when the call ended before any usage was known. They are disjoint: `input` excludes cache reads and cache writes, and `output` excludes reasoning |
+| `raw_usage` | The provider's usage block exactly as received, or null |
+
+The reader is strict: a line that does not follow the schema is an error that names the file and the line, and never quotes the line. Such a line makes the run a setup error (stage `records`), attributed to the profile or the target, not a failed case. A last line that is still being written is left for the next read.
+
+**Finding a call's record.** The suite sends an `x-request-id` header with every call and looks for the record whose `client_request_id` equals it, waiting up to `time_budgets.record_seconds`. When a target's records carry no request id at all, the record is found by position: the n-th record of that tenant and model since the case started, for the n-th call the case made as that tenant on that model. That fallback cannot tell apart calls made at the same time.
 
 ### Runner and report, version 1
 
@@ -90,7 +109,7 @@ A run loads the profile, starts the fake provider and the attacker endpoint at t
 
 **Preflight.** Before any case, the runner sends one plain chat request per tenant, each with a different `seed` so that a response cache in the target does not answer one tenant with another's entry, and checks that the target answers 200 and that the request reached the fake provider with one of that tenant's upstream credentials and the mapped upstream model. The preflight is not a case of the catalog. If it fails, the run is a setup error, attributed to the profile or to the way the target was configured: a wrong profile never shows up as a failed case.
 
-**Setup errors** have a stage: `profile` (the file is invalid, a port is not fixed, a model points at a case the corpus does not hold), `recordings`, `servers` (an address could not be bound), `preflight`, or `cases` (the cases could not be run). A setup error is not a verdict on the target, and the summary says so.
+**Setup errors** have a stage: `profile` (the file is invalid, a port is not fixed, a model points at a case the corpus does not hold), `recordings`, `servers` (an address could not be bound), `preflight`, `cases` (the cases could not be run), or `records` (the record source does not follow the observation schema). A setup error is not a verdict on the target, and the summary says so.
 
 **Report.** JSON, plus a human-readable summary on standard output. Top level: `report_version`, `catalog_version`, `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; no credentials), `started_at`, `finished_at`, `result` (`pass`, `fail`, `setup_error`), `setup_error`, `preflight` (`result`, `reason`, `evidence`), `isolation_tested`, `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes`, and `cases`. For each case: `id`, `level`, `result` (`pass`, `fail`, `not_applicable`, `not_verifiable`), `reason` and `evidence`.
 
@@ -174,6 +193,18 @@ How each isolation case is judged:
 | USG-6 | Embeddings: usage matches the recording | L1 |
 | USG-7 | Client disconnects mid-stream: a record is produced, with the usage available and the outcome marked | L2 |
 | USG-8 | The provider breaks the stream: the client gets a terminal error, and a record is produced | L1, L2 |
+
+A case with both levels appears twice in the report, once per level, so that a target without a record source still gets a verdict on what can be seen from outside.
+
+How each usage case is judged:
+
+- **Comparing usage (USG-1, USG-2, USG-4 at L1, USG-5, USG-6).** The usage the client receives is compared with the usage of the recording on the standard fields only: `prompt_tokens`, `completion_tokens`, `total_tokens` and `prompt_tokens_details.cached_tokens`, each one when the recording has it. A standard field the recording has and the client does not receive is a failure. Fields a provider adds on its own are ignored.
+- **USG-3.** Two streaming calls, one that leaves `include_usage` out and one that sets it to false. For each, the request the fake provider receives must have `stream_options.include_usage` set to true. What the client receives is not judged.
+- **USG-4 at L2.** The record's counters must be the disjoint counters of the recording's usage, and its `raw_usage` must equal the recording's usage block.
+- **USG-7.** The fake provider sends the stream slowly and the suite closes the connection after three events. Within `record_seconds`, a record of that call must appear with the outcome `client_disconnect`; its usage may be null. A target that sends the client nothing until the provider's whole stream has arrived has finished the call before the client leaves: if its record says otherwise, the case is `not_verifiable`.
+- **USG-8.** The fake provider drops the connection after three events. At L1 the client must see a transport error, an explicit error event, or an error status from a target that holds the stream back, and must not see `[DONE]`; if the call never reaches the provider's stream, the case is `not_verifiable`. At L2 the record of the call must have the outcome `upstream_stream_error`.
+
+Without a record source, the L2 cases are `not_verifiable`.
 
 ### Declared failures (ERR)
 

@@ -17,7 +17,7 @@ A run ends in one of three ways, which are also its exit codes:
 import contextlib
 import io
 import sys
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
@@ -35,9 +35,11 @@ from openroi_llm_conformance.cases.support import (
     Context,
     NotApplicable,
     NotVerifiable,
+    Shared,
     case_info,
 )
 from openroi_llm_conformance.fake_provider import FakeProvider, Route, TableError, corpus_table
+from openroi_llm_conformance.observation import ObservationError, RecordSource
 from openroi_llm_conformance.profile import Profile, ProfileError, load_profile
 from openroi_llm_conformance.prompts.catalog import Catalog, load_catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
@@ -65,24 +67,14 @@ class _Setup(Exception):  # noqa: N818 - carries a setup error out of a stage
 class _Collector:
     """The pytest plugin of a run: gives cases their context and collects their verdicts."""
 
-    def __init__(
-        self,
-        profile: Profile,
-        provider: FakeProvider,
-        attacker: FakeProvider,
-        catalog: Catalog,
-        client: httpx.Client,
-        corpus: Mapping[str, Route],
-        only_cases: Sequence[str] | None = None,
-    ) -> None:
-        self.profile = profile
-        self.provider = provider
-        self.attacker = attacker
-        self.catalog = catalog
-        self.client = client
-        self.corpus = corpus
+    def __init__(self, shared: Shared, only_cases: Sequence[str] | None = None) -> None:
+        self.shared = shared
+        self.profile = shared.profile
+        self.provider = shared.provider
         self.only_cases = None if only_cases is None else frozenset(only_cases)
         self.entries: list[CaseEntry] = []
+        # Set when the target's record source could not be read: a setup error.
+        self.record_error: str | None = None
         self._contexts: dict[str, Context] = {}
         self._done: set[str] = set()
 
@@ -91,15 +83,9 @@ class _Collector:
         info = case_info(request.function)
         if info is None:
             raise pytest.UsageError("a test that takes the conformance fixture must use @case")
-        context = Context(
-            profile=self.profile,
-            provider=self.provider,
-            attacker=self.attacker,
-            catalog=self.catalog,
-            client=self.client,
-            corpus=self.corpus,
-            first_request=len(self.provider.requests) + 1,
-        )
+        context = Context(shared=self.shared, first_request=len(self.provider.requests) + 1)
+        if self.shared.records is not None:
+            context.first_record = len(self.shared.records.read())
         self._contexts[request.node.nodeid] = context
         if info.id.startswith("ISO-") and len(self.profile.tenants) < 2:
             raise NotApplicable(SINGLE_TENANT_REASON)
@@ -143,6 +129,11 @@ class _Collector:
             return CaseEntry(case_id, level, "not_applicable", str(error))
         if isinstance(error, NotVerifiable):
             return CaseEntry(case_id, level, "not_verifiable", str(error))
+        if isinstance(error, ObservationError):
+            # The record source does not follow the schema. That is about the setup,
+            # not about how the target handled this call; the run ends as a setup error.
+            self.record_error = str(error)
+            return CaseEntry(case_id, level, "not_verifiable", "the record source is not valid")
         context = self._contexts.get(item.nodeid)
         evidence: dict[str, JSON] = {}
         if context is not None:
@@ -263,6 +254,21 @@ def _preflight(
     return Preflight("pass")
 
 
+def _record_source(profile: Profile, profile_path: Path) -> RecordSource | None:
+    """The target's record source, checked once before the cases run.
+
+    A relative path is taken from the profile's own directory.
+    """
+    if profile.record_source is None:
+        return None
+    source = RecordSource(profile_path.parent / profile.record_source.location)
+    try:
+        source.read()
+    except ObservationError as error:
+        raise _Setup(SetupError("records", str(error))) from None
+    return source
+
+
 def _run_cases(collector: _Collector, modules: Sequence[Path]) -> None:
     captured = io.StringIO()
     arguments = [
@@ -285,6 +291,8 @@ def _run_cases(collector: _Collector, modules: Sequence[Path]) -> None:
         raise _Setup(
             SetupError("cases", f"the cases could not be run (pytest exit code {int(code)})")
         )
+    if collector.record_error is not None:
+        raise _Setup(SetupError("records", collector.record_error))
     if not collector.entries:
         raise _Setup(SetupError("cases", "no case ran"))
 
@@ -362,11 +370,23 @@ def run_suite(
             if report.preflight.result != "pass":
                 raise _Setup(SetupError("preflight", report.preflight.reason))
             provider.clear_log()
-            collector = _Collector(profile, provider, attacker, catalog, client, corpus, only_cases)
+            records = _record_source(profile, profile_path)
+            shared = Shared(
+                profile=profile,
+                provider=provider,
+                attacker=attacker,
+                catalog=catalog,
+                client=client,
+                corpus=corpus,
+                recordings=recordings,
+                records=records,
+            )
+            collector = _Collector(shared, only_cases)
             try:
                 _run_cases(collector, list(case_modules or case_module_paths()))
             finally:
-                report.cases = list(collector.entries)
+                # After a record source error the target was not judged: no verdicts.
+                report.cases = [] if collector.record_error else list(collector.entries)
     except _Setup as setup:
         report.setup_error = setup.error
     finally:

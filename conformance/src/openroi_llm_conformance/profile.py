@@ -73,6 +73,9 @@ class TimeBudgets:
 
     ``provider_timeout_seconds``: how long the target declares it waits for the provider.
 
+    ``record_seconds``: how long after a call ends its record may take to appear in the
+    record source. Set exactly when the profile has a record source.
+
     ``isolation_extra_latency_seconds``: how much slower a tenant's call may get while
     another tenant's credential is failing, before the suite calls it degraded.
     """
@@ -80,6 +83,7 @@ class TimeBudgets:
     request_seconds: float
     provider_timeout_seconds: float
     isolation_extra_latency_seconds: float
+    record_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +131,7 @@ class Profile:
     record_source: Source | None
     log_source: Source | None
     sha256: str
+    usage_normalization: str = "passthrough"
 
     def model_for(self, case: str) -> ModelMapping | None:
         """The first mapping that selects ``case``, if the profile has one."""
@@ -205,13 +210,13 @@ def _http_url(table: _Table, key: str) -> str:
     return value.rstrip("/")
 
 
-def _source(root: _Table, key: str) -> Source | None:
+def _source(root: _Table, key: str, kinds: tuple[str, ...] = _SOURCE_KINDS) -> Source | None:
     if key not in root.value:
         return None
     table = root.table(key)
     kind = table.text("kind") if "kind" in table.value else ""
-    if kind not in _SOURCE_KINDS:
-        raise table.error("kind", f"must be one of {', '.join(_SOURCE_KINDS)}")
+    if kind not in kinds:
+        raise table.error("kind", f"must be one of {', '.join(kinds)}")
     if kind == "file":
         table.only(("kind", "path"))
         return Source(kind="file", location=table.text("path"))
@@ -291,7 +296,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
             "time_budgets",
             "features",
         ),
-        optional=("record_source", "log_source"),
+        optional=("record_source", "log_source", "usage"),
     )
     version = data["profile_version"]
     if isinstance(version, bool) or version != PROFILE_VERSION:
@@ -320,7 +325,23 @@ def parse_profile(text: str, *, source: str) -> Profile:
         raise retry.error("retry_statuses", "must be a list of HTTP statuses from 400 to 599")
 
     budgets = root.table("time_budgets")
-    budgets.only(("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"))
+    budgets.only(
+        ("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"),
+        optional=("record_seconds",),
+    )
+    # In version 1 a record source is a JSON Lines file, and nothing else.
+    record_source = _source(root, "record_source", kinds=("file",))
+    if (record_source is not None) != ("record_seconds" in budgets.value):
+        raise budgets.error(
+            "record_seconds", "is required when the profile has a record source, and only then"
+        )
+    record_seconds = budgets.number("record_seconds") if record_source is not None else None
+
+    usage_normalization = "passthrough"
+    if "usage" in data:
+        usage = root.table("usage")
+        usage.only(("normalization",))
+        usage_normalization = usage.text("normalization")
 
     features = root.table("features")
     features.only(("response_cache", "rate_limits"), optional=("rate_limit",))
@@ -356,14 +377,16 @@ def parse_profile(text: str, *, source: str) -> Profile:
             request_seconds=budgets.number("request_seconds"),
             provider_timeout_seconds=budgets.number("provider_timeout_seconds"),
             isolation_extra_latency_seconds=budgets.number("isolation_extra_latency_seconds"),
+            record_seconds=record_seconds,
         ),
         features=Features(
             response_cache=features.boolean("response_cache"),
             rate_limits=rate_limits,
             rate_limit=rate_limit,
         ),
-        record_source=_source(root, "record_source"),
+        record_source=record_source,
         log_source=_source(root, "log_source"),
+        usage_normalization=usage_normalization,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
 

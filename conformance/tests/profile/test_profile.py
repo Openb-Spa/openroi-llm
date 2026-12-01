@@ -62,6 +62,12 @@ rate_limits = false
 """
 
 
+WITH_RECORDS_EARLY = VALID.replace(
+    "isolation_extra_latency_seconds = 0.5",
+    "isolation_extra_latency_seconds = 0.5\nrecord_seconds = 1.5",
+)
+
+
 def _error(text: str) -> ProfileError:
     with pytest.raises(ProfileError) as caught:
         parse_profile(text, source="profile.toml")
@@ -120,7 +126,10 @@ def test_a_profile_cannot_be_changed_after_loading() -> None:
 
 def test_sources_are_read_and_checked() -> None:
     text = (
-        VALID
+        _changed(
+            "isolation_extra_latency_seconds = 0.5",
+            "isolation_extra_latency_seconds = 0.5\nrecord_seconds = 2",
+        )
         + '\n[record_source]\nkind = "file"\npath = "records.jsonl"\n'
         + '\n[log_source]\nkind = "http"\nurl = "http://127.0.0.1:8080/logs/"\n'
     )
@@ -128,6 +137,7 @@ def test_sources_are_read_and_checked() -> None:
     profile = parse_profile(text, source="profile.toml")
 
     assert profile.record_source == Source("file", "records.jsonl")
+    assert profile.time_budgets.record_seconds == 2.0
     assert profile.log_source == Source("http", "http://127.0.0.1:8080/logs")
 
 
@@ -277,8 +287,11 @@ def test_an_invalid_profile_is_an_error_that_names_the_place(
         (VALID.replace("[[tenants]]", "[[not_tenants]]"), "tenants"),
         (VALID + "\n[record_source]\nkind = 'ftp'\n", "record_source.kind"),
         (VALID + "\n[record_source]\npath = 'x'\n", "record_source.kind"),
-        (VALID + "\n[record_source]\nkind = 'file'\n", "record_source.path"),
-        (VALID + "\n[record_source]\nkind = 'file'\npath = 'x'\nurl = 'y'\n", "record_source.url"),
+        (WITH_RECORDS_EARLY + "\n[record_source]\nkind = 'file'\n", "record_source.path"),
+        (
+            WITH_RECORDS_EARLY + "\n[record_source]\nkind = 'file'\npath = 'x'\nurl = 'y'\n",
+            "record_source.url",
+        ),
         (VALID + "\n[log_source]\nkind = 'http'\nurl = 'not a url'\n", "log_source.url"),
         (VALID + "\n[log_source]\nkind = 'http'\n", "log_source.url"),
         ("record_source = 3\n" + VALID, "record_source"),
@@ -387,3 +400,54 @@ def test_without_rate_limits_there_is_no_limit() -> None:
 )
 def test_the_new_fields_are_checked(old: str, new: str, where: str) -> None:
     assert _error(_changed(old, new)).where == where
+
+
+# Fields added with the usage cases.
+
+WITH_RECORDS = VALID.replace(
+    "isolation_extra_latency_seconds = 0.5",
+    "isolation_extra_latency_seconds = 0.5\nrecord_seconds = 1.5",
+)
+
+
+def test_the_usage_normalization_defaults_to_passthrough() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+
+    assert profile.usage_normalization == "passthrough"
+    assert profile.time_budgets.record_seconds is None
+
+
+def test_a_declared_usage_normalization_is_read() -> None:
+    text = 'usage = { normalization = "input-excludes-cache" }\n' + VALID
+
+    assert parse_profile(text, source="profile.toml").usage_normalization == "input-excludes-cache"
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ("usage = { normalization = 3 }\n" + VALID, "usage.normalization"),
+        ('usage = { normalization = "" }\n' + VALID, "usage.normalization"),
+        ("usage = {}\n" + VALID, "usage.normalization"),
+        ('usage = { normalization = "passthrough", extra = 1 }\n' + VALID, "usage.extra"),
+        ("usage = 3\n" + VALID, "usage"),
+        # A record source needs the time its records may take, and the reverse.
+        (
+            VALID + "\n[record_source]\nkind = 'file'\npath = 'r.jsonl'\n",
+            "time_budgets.record_seconds",
+        ),
+        (WITH_RECORDS, "time_budgets.record_seconds"),
+        (
+            WITH_RECORDS.replace("record_seconds = 1.5", "record_seconds = 0")
+            + "\n[record_source]\nkind = 'file'\npath = 'r.jsonl'\n",
+            "time_budgets.record_seconds",
+        ),
+        # In version 1 a record source is a file.
+        (
+            WITH_RECORDS + "\n[record_source]\nkind = 'http'\nurl = 'http://127.0.0.1:1/r'\n",
+            "record_source.kind",
+        ),
+    ],
+)
+def test_the_usage_and_record_fields_are_checked(text: str, where: str) -> None:
+    assert _error(text).where == where
