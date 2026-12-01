@@ -19,7 +19,12 @@ from typing import Literal, NoReturn, cast
 import httpx
 
 from openroi_llm_conformance._json import JSON
-from openroi_llm_conformance.fake_provider import FakeProvider, RequestRecord
+from openroi_llm_conformance.fake_provider import (
+    FakeProvider,
+    RecordedError,
+    RequestRecord,
+    Route,
+)
 from openroi_llm_conformance.profile import ModelMapping, Profile, Tenant
 from openroi_llm_conformance.prompts.catalog import Catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
@@ -95,6 +100,7 @@ class Context:
     attacker: FakeProvider
     catalog: Catalog
     client: httpx.Client
+    corpus: Mapping[str, Route]
     first_request: int
     statuses: list[int] = field(default_factory=list)
 
@@ -135,6 +141,17 @@ class Context:
         )
         self.statuses.append(response.status_code)
         return response
+
+    def recorded_error(self, case_id: str) -> RecordedError:
+        """A fault that answers with a recorded error; not verifiable if the corpus lacks it."""
+        route = self.corpus.get(case_id)
+        if route is None:
+            not_verifiable(f"the corpus holds no recording of the case {case_id}")
+        return RecordedError(route)
+
+    def upstream_model(self, case_id: str) -> str:
+        """The upstream model name the target sends for a recorded case."""
+        return self.model_for(case_id).upstream_model
 
     def provider_requests(self) -> tuple[RequestRecord, ...]:
         """What reached the fake provider since this case started."""

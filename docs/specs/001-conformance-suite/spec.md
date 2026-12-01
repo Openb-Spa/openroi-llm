@@ -50,9 +50,10 @@ A server on `127.0.0.1`, on a port the system picks. Its base URL ends in `/v1`.
 - **Model table.** The fake provider is given a table from upstream model name to recording: `name -> (provider, recorded model, case)`. It answers a request with the newest recording of the case its model name selects, and never guesses a case from the request body. The default table of a corpus names each case by its case id. A profile may use any other names.
 - **Replay.** Streaming events are sent as recorded, one HTTP chunk per event, with the recorded status and headers. Bodies follow the replay fidelity of format 1.
 - **Its own answers.** When it cannot replay, it answers with an error of its own, marked with the header `x-conformance-fake-provider`: `unknown_model` (404; the model is not in the table), `wrong_endpoint` (404; the model selects a case of another endpoint), `no_model` (400; the request names no model). None of these is a provider's answer, and the report attributes them to the profile.
-- **Request log.** One record per request: arrival order, time, method, path, credential, upstream model, whether `stream` and `stream_options.include_usage` were set, the names of the body's top-level fields, which of `api_key`, `api_base` and `base_url` the body carried, every synthetic key seen anywhere in the request, the call it belongs to with its attempt number, the case selected, the outcome, and the status. The log keeps no prompt text. A credential is kept only when it is one of the suite's synthetic keys; of any other, the log keeps that it arrived and a short hash.
+- **Request log.** One record per request: arrival order, time, method, path, credential, upstream model, whether `stream` and `stream_options.include_usage` were set, the request's `seed` when it is a whole number, the names of the body's top-level fields, which of `api_key`, `api_base` and `base_url` the body carried, every synthetic key seen anywhere in the request, the call it belongs to with its attempt number, the case selected, the outcome, and the status. The log keeps no prompt text. A credential is kept only when it is one of the suite's synthetic keys; of any other, the log keeps that it arrived and a short hash.
 - **Calls and attempts.** Requests with the same credential, the same model and the same body are counted as attempts of one call. A provider cannot tell a retry from a second identical call, so a case that counts attempts makes its calls differ or clears the log between them. Counts per credential and per model are always available.
 - **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; break a stream after a set number of events by dropping the connection; delay the answer.
+- **Marked answers.** On request of a case, a replayed JSON answer that has an `id` gets one that names the credential the answer was made for. Recordings are not edited. ISO-5 uses it to recognize an answer made for one tenant and handed to another.
 - **Attacker mode.** The attacker endpoint is a fake provider that replays nothing: it logs any request, answers 403, and reports that it was contacted.
 
 ### Target profile, version 1
@@ -70,7 +71,9 @@ TOML, read with `tomllib`. The loader is strict: an unknown key is an error. Eve
 | `models` | Client model to upstream model name. `"client" = "name"` selects the recorded case called `name`; `"client" = { upstream = "name", case = "case-id" }` uses another upstream name. This table, with the corpus, gives the fake provider its model table |
 | `retry.max_attempts`, `retry.retry_statuses` | The declared retry policy. Attempts count the first try |
 | `time_budgets.request_seconds`, `time_budgets.provider_timeout_seconds` | How long the suite waits for the target, and how long the target declares it waits for the provider |
+| `time_budgets.isolation_extra_latency_seconds` | How much slower a tenant's call may get while another tenant's credential is failing, before the suite calls it degraded (ISO-2) |
 | `features.response_cache`, `features.rate_limits` | The optional features the target claims, as booleans |
+| `features.rate_limit` | `{ requests = N, window_seconds = W }`: the limit of one tenant. Required when `rate_limits` is true, and only allowed then (ISO-6) |
 | `record_source`, `log_source` | Optional. `kind = "file"` with `path`, or `kind = "http"` with `url`. Where the target's per-call records and its logs can be read |
 
 A profile must map a client model to the case `chat-basic`, which the preflight uses.
@@ -85,7 +88,7 @@ The per-call record the suite understands at L2: call id, tenant, model, outcome
 
 A run loads the profile, starts the fake provider and the attacker endpoint at the declared addresses, runs the **preflight**, runs the cases, stops the servers, writes the report and prints a summary. Its exit code is 0 when every applicable case passes, 1 when a case fails or the attacker endpoint was contacted, and 2 on a usage or setup error.
 
-**Preflight.** Before any case, the runner sends one plain chat request per tenant and checks that the target answers 200 and that the request reached the fake provider with one of that tenant's upstream credentials and the mapped upstream model. The preflight is not a case of the catalog. If it fails, the run is a setup error, attributed to the profile or to the way the target was configured: a wrong profile never shows up as a failed case.
+**Preflight.** Before any case, the runner sends one plain chat request per tenant, each with a different `seed` so that a response cache in the target does not answer one tenant with another's entry, and checks that the target answers 200 and that the request reached the fake provider with one of that tenant's upstream credentials and the mapped upstream model. The preflight is not a case of the catalog. If it fails, the run is a setup error, attributed to the profile or to the way the target was configured: a wrong profile never shows up as a failed case.
 
 **Setup errors** have a stage: `profile` (the file is invalid, a port is not fixed, a model points at a case the corpus does not hold), `recordings`, `servers` (an address could not be bound), `preflight`, or `cases` (the cases could not be run). A setup error is not a verdict on the target, and the summary says so.
 
@@ -139,6 +142,8 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 
 ### Tenant isolation (ISO)
 
+A case tells its own calls apart at the provider by the request's `seed` parameter, which the fake provider logs. A target that does not forward `seed` makes the cases that depend on it `not_verifiable`.
+
 | Id | Property | Level |
 |---|---|---|
 | ISO-1 | Under interleaved, concurrent traffic from several tenants on the same model, each request reaches the provider only with its own tenant's credential | L1 |
@@ -147,6 +152,15 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 | ISO-4 | The client's gateway credential never reaches the provider | L1 |
 | ISO-5 | With a declared response cache: an identical request from tenant B is not served from tenant A's entry | L1 |
 | ISO-6 | With declared rate limits: tenant A exhausting its limit does not throttle tenant B | L1 |
+
+How each isolation case is judged:
+
+- **ISO-1.** Up to three tenants make ten calls each at once, plain and streaming. Every request at the provider must carry a credential of the tenant whose seed it has.
+- **ISO-2.** Tenant A's upstream credentials are made to fail on one model, with 401 and then with 429. Each later call of tenant B on that model must be answered 200, reach the provider once, with B's credential, on the same upstream model, and take no longer than before the failures plus `isolation_extra_latency_seconds`.
+- **ISO-3.** For each of `api_key`, `api_base` and `base_url` in a request body: any 4xx status counts as rejected, and the status is kept as evidence. The attacker endpoint must not be contacted, and the key sent in the body must not reach the provider, in that call or in the calls every tenant makes afterwards.
+- **ISO-4.** Each tenant makes one call. No client credential of any tenant may appear anywhere in a request at the provider.
+- **ISO-5.** Tenant A makes a call twice; if the repeat still reaches the provider, the declared cache cannot be observed and the case is `not_verifiable`. Tenant B then makes the identical call for the first time: it must reach the provider with B's credential, and its answer must not be one the provider made for A.
+- **ISO-6.** After one window of silence, tenant A makes as many calls as its declared limit, and one more, which the target itself must refuse with 429 without calling the provider; otherwise the declared limit cannot be observed and the case is `not_verifiable`. Tenant B then calls at once and must be answered 200.
 
 ### Usage counting (USG)
 

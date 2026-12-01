@@ -47,6 +47,7 @@ from openroi_llm_conformance.fake_provider.log import (
     body_fingerprint,
     call_id,
     digest,
+    response_marker,
     synthetic_keys_in,
 )
 from openroi_llm_conformance.fake_provider.table import Route, load_route, load_table
@@ -86,7 +87,9 @@ def _own_answer(status: int, code: str, message: str) -> _Plan:
     )
 
 
-def _replay(recording: Recording, *, delay: float, break_after: int | None) -> _Plan:
+def _replay(
+    recording: Recording, *, delay: float, break_after: int | None, marker: str | None = None
+) -> _Plan:
     response = recording.response
     headers = tuple(response.headers.items())
     if response.events is not None:
@@ -97,7 +100,11 @@ def _replay(recording: Recording, *, delay: float, break_after: int | None) -> _
     if isinstance(response.body, str) and not is_json:
         body = response.body.encode()
     else:
-        body = json.dumps(thaw(response.body), separators=(",", ":"), ensure_ascii=False).encode()
+        content = thaw(response.body)
+        if marker is not None and isinstance(content, dict) and "id" in content:
+            # Marked answers: the id says which credential the answer was made for.
+            content["id"] = marker
+        body = json.dumps(content, separators=(",", ":"), ensure_ascii=False).encode()
     return _Plan(response.status, headers, body, None, delay, None)
 
 
@@ -218,6 +225,9 @@ class FakeProvider:
         self._log: list[RequestRecord] = []
         self._attempts: dict[str, int] = {}
         self._injections: list[Injection] = []
+        # When true, a replayed JSON answer that has an ``id`` gets one that names the
+        # credential it was made for. A case turns it on to tell tenants' answers apart.
+        self.mark_answers = False
         self._error_recordings: dict[Route, Recording] = {}
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
@@ -348,6 +358,7 @@ class FakeProvider:
         model = model_value if isinstance(model_value, str) else None
         options = fields.get("stream_options")
         include_usage = options.get("include_usage") if isinstance(options, dict) else None
+        seed = fields.get("seed")
 
         token = bearer(headers)
         synthetic = token is not None and is_synthetic_key(token)
@@ -413,6 +424,7 @@ class FakeProvider:
                     synthetic_keys_seen=synthetic_keys_in(headers, raw),
                     model=model,
                     stream=fields.get("stream") is True,
+                    seed=seed if isinstance(seed, int) and not isinstance(seed, bool) else None,
                     include_usage=include_usage if isinstance(include_usage, bool) else None,
                     body_fields=tuple(sorted(fields)),
                     credential_or_destination_fields=tuple(
@@ -435,12 +447,17 @@ class FakeProvider:
         injection = next(
             (item for item in self._injections if item.matches(credential, model)), None
         )
+        marker = (
+            response_marker(credential) if self.mark_answers and credential is not None else None
+        )
         if injection is None:
-            return "replayed", None, _replay(recording, delay=0.0, break_after=None)
+            plan = _replay(recording, delay=0.0, break_after=None, marker=marker)
+            return "replayed", None, plan
         fault = injection.fault
         if isinstance(fault, BreakStream) and recording.response.events is None:
             # Not a stream: the fault does not apply, and is left for a request it fits.
-            return "replayed", None, _replay(recording, delay=0.0, break_after=None)
+            plan = _replay(recording, delay=0.0, break_after=None, marker=marker)
+            return "replayed", None, plan
         injection.consume()
         if isinstance(fault, RecordedError):
             error = self._error_recordings[fault.route]
@@ -449,4 +466,5 @@ class FakeProvider:
             plan = _replay(recording, delay=0.0, break_after=fault.after_events)
             return "broken-stream", fault.label, plan
         assert isinstance(fault, Delay)
-        return "replayed", fault.label, _replay(recording, delay=fault.seconds, break_after=None)
+        plan = _replay(recording, delay=fault.seconds, break_after=None, marker=marker)
+        return "replayed", fault.label, plan

@@ -60,6 +60,9 @@ retry_statuses = [429, 503]
 request_seconds = 10.0
 # How long the target declares it waits for the provider.
 provider_timeout_seconds = 5.0
+# How much slower a tenant's call may get while another tenant's credential is
+# failing, before the suite calls it degraded.
+isolation_extra_latency_seconds = 1.0
 
 [features]
 response_cache = false

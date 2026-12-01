@@ -57,6 +57,8 @@ def _run(
         toy_setup.CORPUS,
         report_path=report_path,
         case_modules=case_modules,
+        # These tests are about the runner. One case of the catalog is enough for them.
+        only_cases=None if case_modules else ["ISO-4"],
         out=out,
         allow_ephemeral_ports=True,
         on_started=started,
@@ -495,10 +497,17 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
         )
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "Result: PASS (1 passed, 0 failed" in completed.stdout
+    assert "Result: PASS (4 passed, 0 failed, 2 not applicable" in completed.stdout
     document = json.loads(report_path.read_text(encoding="utf-8"))
     assert document["result"] == "pass"
-    assert document["cases"][0]["id"] == "ISO-4"
+    assert [entry["id"] for entry in document["cases"]] == [
+        "ISO-1",
+        "ISO-2",
+        "ISO-3",
+        "ISO-4",
+        "ISO-5",
+        "ISO-6",
+    ]
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

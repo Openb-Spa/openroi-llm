@@ -42,6 +42,8 @@ class RequestRecord:
     keys. Any other credential is not kept: ``credential`` is ``None``,
     ``credential_is_synthetic`` is false and ``credential_digest`` is a short
     hash of it. ``attempt`` counts the requests of one call: see ``call_id``.
+    ``seed`` is the request's ``seed`` parameter when it is a whole number: a
+    case sets it to tell its calls apart at the provider.
     """
 
     sequence: int
@@ -57,6 +59,7 @@ class RequestRecord:
     model: str | None
     stream: bool
     include_usage: bool | None
+    seed: int | None
     body_fields: tuple[str, ...]
     credential_or_destination_fields: tuple[str, ...]
     call_id: str
@@ -97,6 +100,11 @@ def body_fingerprint(body: JSON, raw_body: bytes) -> str:
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(canonical).hexdigest()[:_DIGEST_LENGTH]
     return hashlib.sha256(raw_body).hexdigest()[:_DIGEST_LENGTH]
+
+
+def response_marker(credential: str) -> str:
+    """The id a marked answer carries: it says which credential the answer was made for."""
+    return "conformance-" + digest(credential)
 
 
 def call_id(credential_label: str, model: str | None, fingerprint: str) -> str:

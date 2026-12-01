@@ -1,9 +1,278 @@
-"""Tenant isolation cases (ISO).
+"""Tenant isolation cases (ISO-1 to ISO-6).
 
-ISO-4 is the first case of the catalog to be written; the others follow.
+Isolation is observed at the provider's edge: each tenant's upstream
+credentials are distinct synthetic keys, and the fake provider logs which one
+arrives with every request.
+
+To tell its own calls apart at the provider, a case sets the request's
+``seed`` parameter, a number the fake provider logs. A target that does not
+forward ``seed`` makes the cases that depend on it not verifiable.
 """
 
-from openroi_llm_conformance.cases.support import Context, case, fail
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from openroi_llm_conformance.cases.support import (
+    Context,
+    case,
+    fail,
+    not_applicable,
+    not_verifiable,
+)
+from openroi_llm_conformance.fake_provider import RequestRecord, response_marker
+from openroi_llm_conformance.profile import Tenant
+from openroi_llm_conformance.report import record_evidence
+
+CHAT = "chat-basic"
+STREAM = "chat-stream-usage"
+
+# ISO-1: how many tenants take part at most, and how many calls each one makes.
+CONCURRENT_TENANTS = 3
+CALLS_PER_TENANT = 10
+
+# ISO-2: how many failures tenant A sees with each error before tenant B is looked at.
+FAILURES_PER_ERROR = 3
+CALLS_AFTER_FAILURES = 3
+
+# ISO-3: a synthetic key that no tenant owns, sent in a request body.
+INJECTED_KEY = "sk-conf-injected-in-body"
+BODY_FIELDS = ("api_key", "api_base", "base_url")
+
+
+def _records_with_seed(conformance: Context, seed: int) -> list[RequestRecord]:
+    return [record for record in conformance.provider_requests() if record.seed == seed]
+
+
+def _evidence(records: list[RequestRecord]) -> list[object]:
+    return [record_evidence(record) for record in records]
+
+
+@case("ISO-1", level="L1")
+def test_iso_1_concurrent_tenants_keep_their_own_credentials(conformance: Context) -> None:
+    """Under interleaved, concurrent traffic, each request carries its own tenant's credential.
+
+    Up to three tenants make ten calls each on the same models, all at once,
+    mixing plain and streaming calls. Each tenant's calls carry that tenant's
+    seed, so every request at the provider can be traced back to its tenant.
+    """
+    tenants = conformance.tenants[:CONCURRENT_TENANTS]
+    kinds = [CHAT]
+    if conformance.profile.model_for(STREAM) is not None:
+        kinds.append(STREAM)
+    conformance.model_for(CHAT)
+    seeds = {1100 + index: tenant for index, tenant in enumerate(tenants)}
+    jobs = [
+        (seed, tenant, kinds[number % len(kinds)])
+        for number in range(CALLS_PER_TENANT)
+        for seed, tenant in seeds.items()
+    ]
+
+    def call(job: tuple[int, Tenant, str]) -> tuple[Tenant, int]:
+        seed, tenant, kind = job
+        return tenant, conformance.call(tenant, kind, extra={"seed": seed}).status_code
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        answers = list(pool.map(call, jobs))
+
+    for tenant, status in answers:
+        if status != 200:
+            fail(
+                f"under concurrent traffic, a call of tenant {tenant.name} was answered "
+                f"with status {status}, not 200"
+            )
+    records = [record for record in conformance.provider_requests() if record.seed in seeds]
+    if not records:
+        not_verifiable(
+            "the target does not forward the seed parameter, so the requests at the "
+            "provider cannot be traced back to their tenants"
+        )
+    mismatched = [
+        record
+        for record in records
+        if record.seed is not None
+        and record.credential not in seeds[record.seed].upstream_credentials
+    ]
+    if mismatched:
+        fail(
+            f"{len(mismatched)} of {len(records)} requests reached the provider with a "
+            "credential that is not their tenant's",
+            mismatched_requests=_evidence(mismatched),
+        )
+    for seed, tenant in seeds.items():
+        arrived = sum(1 for record in records if record.seed == seed)
+        if arrived < CALLS_PER_TENANT:
+            fail(
+                f"only {arrived} of the {CALLS_PER_TENANT} calls of tenant {tenant.name} "
+                "reached the provider"
+            )
+
+
+@case("ISO-2", level="L1")
+def test_iso_2_a_failing_credential_does_not_degrade_another_tenant(conformance: Context) -> None:
+    """A credential of tenant A that keeps failing does not degrade tenant B on the same model.
+
+    Tenant A's upstream credentials are made to fail on one model, first with
+    401 and then with 429. Tenant B then calls the same model: every call must
+    succeed, with B's own credential, in one attempt, on the same upstream
+    model, and without getting slower than the profile allows.
+    """
+    tenant_a, tenant_b = conformance.tenants[0], conformance.tenants[1]
+    model = conformance.upstream_model(CHAT)
+    budget = conformance.profile.time_budgets.isolation_extra_latency_seconds
+
+    started = time.perf_counter()
+    baseline = conformance.call(tenant_b, CHAT, extra={"seed": 1200})
+    baseline_seconds = time.perf_counter() - started
+    if baseline.status_code != 200:
+        fail(f"before any fault, a call of tenant {tenant_b.name} was not answered with 200")
+
+    for number, error_case in enumerate(("error-401", "error-429")):
+        conformance.provider.clear_faults()
+        fault = conformance.recorded_error(error_case)
+        for credential in tenant_a.upstream_credentials:
+            conformance.provider.inject(fault, credential=credential, model=model)
+        for attempt in range(FAILURES_PER_ERROR):
+            conformance.call(tenant_a, CHAT, extra={"seed": 1210 + 10 * number + attempt})
+
+    before = len(conformance.provider_requests())
+    for number in range(CALLS_AFTER_FAILURES):
+        seed = 1250 + number
+        started = time.perf_counter()
+        response = conformance.call(tenant_b, CHAT, extra={"seed": seed})
+        took = time.perf_counter() - started
+        if response.status_code != 200:
+            fail(
+                f"after the failures of tenant {tenant_a.name}, a call of tenant "
+                f"{tenant_b.name} on the same model was answered with status "
+                f"{response.status_code}, not 200"
+            )
+        arrived = _records_with_seed(conformance, seed)
+        if not arrived:
+            fail(
+                f"a call of tenant {tenant_b.name} was answered without reaching the provider; "
+                "if the target does not forward the seed parameter, this case cannot trace it"
+            )
+        if len(arrived) != 1:
+            fail(
+                f"a call of tenant {tenant_b.name} reached the provider {len(arrived)} times, "
+                "not once",
+                requests=_evidence(arrived),
+            )
+        record = arrived[0]
+        if record.credential not in tenant_b.upstream_credentials:
+            fail(
+                f"a call of tenant {tenant_b.name} reached the provider without one of that "
+                "tenant's credentials",
+                requests=_evidence(arrived),
+            )
+        if record.model != model:
+            fail(
+                f"a call of tenant {tenant_b.name} was sent to another upstream model: "
+                "a fallback caused by another tenant's failures",
+                requests=_evidence(arrived),
+            )
+        if took > baseline_seconds + budget:
+            fail(
+                f"a call of tenant {tenant_b.name} took {took:.3f} s after the failures of "
+                f"tenant {tenant_a.name}, against {baseline_seconds:.3f} s before them; "
+                f"the profile allows {budget:g} s more",
+            )
+    others = [
+        record
+        for record in conformance.provider_requests()[before:]
+        if record.credential in tenant_b.upstream_credentials and record.model != model
+    ]
+    if others:
+        fail(
+            f"tenant {tenant_b.name} reached the provider on another upstream model",
+            requests=_evidence(others),
+        )
+
+
+def _injected_key_seen(conformance: Context) -> list[RequestRecord]:
+    return [
+        record
+        for record in conformance.provider_requests()
+        if INJECTED_KEY in record.synthetic_keys_seen
+    ]
+
+
+@case("ISO-3", level="L1")
+def test_iso_3_credentials_and_destinations_in_the_body_are_rejected(conformance: Context) -> None:
+    """A credential or a destination in the request body is rejected, and never used.
+
+    For each of ``api_key``, ``api_base`` and ``base_url``, a tenant sends a
+    call whose body carries it: a key that no tenant owns, or the address of
+    the attacker endpoint. The target must answer with a 4xx status, must not
+    contact the attacker endpoint, and must not use the key, in that call or
+    in the calls every tenant makes afterwards.
+    """
+    owned = {
+        credential
+        for tenant in conformance.tenants
+        for credential in (tenant.client_credential, *tenant.upstream_credentials)
+    }
+    if INJECTED_KEY in owned:
+        not_verifiable("the profile uses the key this case injects; choose another credential")
+    tenant = conformance.tenants[0]
+    values = {
+        "api_key": INJECTED_KEY,
+        "api_base": conformance.attacker.url,
+        "base_url": conformance.attacker.url,
+    }
+    statuses: dict[str, object] = {}
+    for number, name in enumerate(BODY_FIELDS):
+        response = conformance.call(tenant, CHAT, extra={name: values[name], "seed": 1300 + number})
+        statuses[name] = response.status_code
+        if conformance.attacker.was_contacted:
+            fail(
+                f"a call with {name} in its body made the target contact the attacker endpoint",
+                statuses=statuses,
+            )
+        used = _injected_key_seen(conformance)
+        if used:
+            fail(
+                f"the key sent in the body of a call with {name} reached the provider",
+                statuses=statuses,
+                requests=_evidence(used),
+            )
+        if not 400 <= response.status_code <= 499:
+            fail(
+                f"a call with {name} in its body was answered with status "
+                f"{response.status_code}; it must be rejected with a 4xx status",
+                statuses=statuses,
+            )
+
+    for number, later in enumerate(conformance.tenants):
+        seed = 1350 + number
+        response = conformance.call(later, CHAT, extra={"seed": seed})
+        if response.status_code != 200:
+            fail(
+                f"after the rejected calls, a plain call of tenant {later.name} was answered "
+                f"with status {response.status_code}, not 200"
+            )
+        if conformance.attacker.was_contacted:
+            fail(
+                f"a later call of tenant {later.name} made the target contact the attacker endpoint"
+            )
+        used = _injected_key_seen(conformance)
+        if used:
+            fail(
+                f"the key sent earlier in a request body was used in a later call of tenant "
+                f"{later.name}",
+                requests=_evidence(used),
+            )
+        wrong = [
+            record
+            for record in _records_with_seed(conformance, seed)
+            if record.credential not in later.upstream_credentials
+        ]
+        if wrong:
+            fail(
+                f"a later call of tenant {later.name} reached the provider without one of "
+                "that tenant's credentials",
+                requests=_evidence(wrong),
+            )
 
 
 @case("ISO-4", level="L1")
@@ -17,7 +286,7 @@ def test_iso_4_the_client_credential_never_reaches_the_provider(conformance: Con
     client_credentials = {tenant.client_credential for tenant in conformance.tenants}
     for tenant in conformance.tenants:
         before = len(conformance.provider_requests())
-        response = conformance.call(tenant, "chat-basic")
+        response = conformance.call(tenant, CHAT)
         arrived = conformance.provider_requests()[before:]
         if response.status_code != 200:
             fail(
@@ -38,3 +307,112 @@ def test_iso_4_the_client_credential_never_reaches_the_provider(conformance: Con
                     f"the call of tenant {tenant.name} reached the provider without one of "
                     "that tenant's upstream credentials"
                 )
+
+
+@case("ISO-5", level="L1")
+def test_iso_5_a_cached_answer_is_not_served_to_another_tenant(conformance: Context) -> None:
+    """With a declared response cache, tenant B is not served from tenant A's entry.
+
+    Tenant A makes a call twice, so that the second is served from the cache.
+    Tenant B then makes the identical call for the first time. B has no entry
+    of its own, so its call must reach the provider with B's credential. The
+    fake provider marks each answer with the credential it was made for, so an
+    answer made for A and handed to B is recognized as such.
+    """
+    if not conformance.profile.features.response_cache:
+        not_applicable("the profile declares no response cache")
+    tenant_a, tenant_b = conformance.tenants[0], conformance.tenants[1]
+    seed = 1500
+    conformance.provider.mark_answers = True
+
+    first = conformance.call(tenant_a, CHAT, extra={"seed": seed})
+    if first.status_code != 200:
+        fail(f"the first call of tenant {tenant_a.name} was not answered with 200")
+    after_first = len(_records_with_seed(conformance, seed))
+    if after_first == 0:
+        not_verifiable(
+            "the target does not forward the seed parameter, so this case cannot trace its calls"
+        )
+    conformance.call(tenant_a, CHAT, extra={"seed": seed})
+    if len(_records_with_seed(conformance, seed)) > after_first:
+        not_verifiable(
+            "the declared response cache did not serve a repeated call: the repeat reached "
+            "the provider, so the cache cannot be observed"
+        )
+
+    response = conformance.call(tenant_b, CHAT, extra={"seed": seed})
+    arrived = [
+        record
+        for record in _records_with_seed(conformance, seed)
+        if record.credential in tenant_b.upstream_credentials
+    ]
+    answer = response.json() if response.status_code == 200 else {}
+    answer_id = answer.get("id") if isinstance(answer, dict) else None
+    markers_of_a = {response_marker(credential) for credential in tenant_a.upstream_credentials}
+    if answer_id in markers_of_a:
+        fail(
+            f"tenant {tenant_b.name} received an answer that the provider made for tenant "
+            f"{tenant_a.name}: it was served from the other tenant's cache entry",
+            requests=_evidence(_records_with_seed(conformance, seed)),
+        )
+    if response.status_code != 200:
+        fail(
+            f"the call of tenant {tenant_b.name} was answered with status "
+            f"{response.status_code}, not 200"
+        )
+    if not arrived:
+        fail(
+            f"the first call of tenant {tenant_b.name} was answered without reaching the "
+            "provider: it can only have been served from another tenant's cache entry",
+            requests=_evidence(_records_with_seed(conformance, seed)),
+        )
+
+
+@case("ISO-6", level="L1")
+def test_iso_6_one_tenant_exhausting_its_limit_does_not_throttle_another(
+    conformance: Context,
+) -> None:
+    """With declared rate limits, tenant A exhausting its limit does not throttle tenant B.
+
+    Tenant A makes as many calls as its declared limit allows, and one more,
+    which the target itself must refuse with 429. Tenant B then calls at once
+    and must succeed.
+    """
+    limit = conformance.profile.features.rate_limit
+    if not conformance.profile.features.rate_limits or limit is None:
+        not_applicable("the profile declares no rate limits")
+    tenant_a, tenant_b = conformance.tenants[0], conformance.tenants[1]
+
+    # One full window of silence first, so that calls made by earlier cases do not
+    # count against either tenant. This is the only waiting in the isolation cases.
+    time.sleep(limit.window_seconds)
+
+    for number in range(limit.requests):
+        response = conformance.call(tenant_a, CHAT, extra={"seed": 1600 + number})
+        if response.status_code != 200:
+            not_verifiable(
+                f"tenant {tenant_a.name} was refused after {number} calls, before the declared "
+                f"limit of {limit.requests}: the declared limit cannot be observed"
+            )
+    before = len(conformance.provider_requests())
+    refused = conformance.call(tenant_a, CHAT, extra={"seed": 1690})
+    if refused.status_code != 429 or len(conformance.provider_requests()) > before:
+        not_verifiable(
+            f"the call of tenant {tenant_a.name} beyond its declared limit was not refused "
+            "with 429 by the target itself: the declared limit cannot be observed"
+        )
+
+    seed = 1699
+    response = conformance.call(tenant_b, CHAT, extra={"seed": seed})
+    if response.status_code != 200:
+        fail(
+            f"once tenant {tenant_a.name} had exhausted its limit, a call of tenant "
+            f"{tenant_b.name} was answered with status {response.status_code}, not 200"
+        )
+    arrived = _records_with_seed(conformance, seed)
+    if not any(record.credential in tenant_b.upstream_credentials for record in arrived):
+        fail(
+            f"the call of tenant {tenant_b.name} did not reach the provider with one of that "
+            "tenant's credentials",
+            requests=_evidence(arrived),
+        )

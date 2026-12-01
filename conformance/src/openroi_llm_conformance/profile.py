@@ -72,16 +72,34 @@ class TimeBudgets:
     """``request_seconds``: how long the suite waits for the target.
 
     ``provider_timeout_seconds``: how long the target declares it waits for the provider.
+
+    ``isolation_extra_latency_seconds``: how much slower a tenant's call may get while
+    another tenant's credential is failing, before the suite calls it degraded.
     """
 
     request_seconds: float
     provider_timeout_seconds: float
+    isolation_extra_latency_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class RateLimit:
+    """The declared limit of one tenant: ``requests`` calls in ``window_seconds``."""
+
+    requests: int
+    window_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
 class Features:
+    """The optional features the target claims.
+
+    ``rate_limit`` is set exactly when ``rate_limits`` is true.
+    """
+
     response_cache: bool
     rate_limits: bool
+    rate_limit: RateLimit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,10 +320,23 @@ def parse_profile(text: str, *, source: str) -> Profile:
         raise retry.error("retry_statuses", "must be a list of HTTP statuses from 400 to 599")
 
     budgets = root.table("time_budgets")
-    budgets.only(("request_seconds", "provider_timeout_seconds"))
+    budgets.only(("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"))
 
     features = root.table("features")
-    features.only(("response_cache", "rate_limits"))
+    features.only(("response_cache", "rate_limits"), optional=("rate_limit",))
+    rate_limits = features.boolean("rate_limits")
+    rate_limit: RateLimit | None = None
+    if rate_limits != ("rate_limit" in features.value):
+        raise features.error(
+            "rate_limit", "is required when rate_limits is true, and only allowed then"
+        )
+    if rate_limits:
+        limit = features.table("rate_limit")
+        limit.only(("requests", "window_seconds"))
+        rate_limit = RateLimit(
+            requests=limit.integer("requests", least=1, most=100_000),
+            window_seconds=limit.number("window_seconds"),
+        )
 
     return Profile(
         version=PROFILE_VERSION,
@@ -324,10 +355,12 @@ def parse_profile(text: str, *, source: str) -> Profile:
         time_budgets=TimeBudgets(
             request_seconds=budgets.number("request_seconds"),
             provider_timeout_seconds=budgets.number("provider_timeout_seconds"),
+            isolation_extra_latency_seconds=budgets.number("isolation_extra_latency_seconds"),
         ),
         features=Features(
             response_cache=features.boolean("response_cache"),
-            rate_limits=features.boolean("rate_limits"),
+            rate_limits=rate_limits,
+            rate_limit=rate_limit,
         ),
         record_source=_source(root, "record_source"),
         log_source=_source(root, "log_source"),
