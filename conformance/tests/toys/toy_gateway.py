@@ -25,7 +25,13 @@ What the correct toy does:
   request;
 - with the optional rate limit on, calls are counted per tenant;
 - with the optional record file on, every call leaves one record in the
-  suite's observation schema, whatever way it ended.
+  suite's observation schema, whatever way it ended;
+- a provider error is passed on with its status (or the one the optional
+  status map gives) and its OpenAI-shaped body;
+- it waits for the provider no longer than its declared provider timeout,
+  and then answers 504, or cuts a stream it has started;
+- with the optional log file on, every call leaves one line of metadata in
+  it: never the prompt.
 
 A broken toy is the correct one with a single behavior switched, through
 ``Behavior``. Each switch says which case it is for.
@@ -55,7 +61,11 @@ DESTINATION_FIELDS = ("api_base", "base_url")
 PASSED_THROUGH_HEADERS = ("content-type", "retry-after")
 ENDPOINTS = ("/v1/chat/completions", "/v1/embeddings")
 
+# How long the toy waits to connect to the provider, apart from its provider timeout.
+CONNECT_TIMEOUT_SECONDS = 5.0
+
 # Broken behaviors only. The correct toy uses none of these.
+KEEP_ALIVE_SECONDS = 0.1
 SHARED_SLOT_WAIT_SECONDS = 0.3
 COOLDOWN_AFTER_FAILURES = 2
 COOLDOWN_SECONDS = 2.0
@@ -91,6 +101,23 @@ class Behavior:
     no_record_on_disconnect: bool = False
     # USG-8: when the provider's stream breaks, end the client's stream as if it were complete.
     swallow_stream_error: bool = False
+    # ERR-1: answer a provider error with a body that has no OpenAI error object.
+    reshape_errors: bool = False
+    # ERR-1: answer every provider error with 502, whatever its status.
+    rewrite_error_status: bool = False
+    # ERR-2: retry a passing provider error (429, 5xx) once more than the policy allows.
+    retry_beyond_policy: bool = False
+    # ERR-3: retry an invalid-request error (400) as if it were a passing one.
+    retry_invalid_requests: bool = False
+    # ERR-4: wait for the provider for as long as it takes.
+    no_provider_timeout: bool = False
+    # ERR-4: while a provider's stream is silent, keep the client's stream alive with
+    # comments, and wait for the provider for as long as it takes.
+    keep_silent_streams_alive: bool = False
+    # ERR-5: write the prompt of each call to the log.
+    log_prompts: bool = False
+    # ERR-5: name each record after the prompt of its call.
+    prompt_in_records: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +131,12 @@ class ToyConfig:
     """Client credential -> the tenant's name, for the records."""
     max_attempts: int = 2
     retry_statuses: tuple[int, ...] = (429, 503)
-    upstream_timeout: float = 5.0
+    provider_timeout_seconds: float = 5.0
+    """How long the toy waits for the provider: its declared provider timeout."""
+    status_map: Mapping[int, int] = field(default_factory=dict)
+    """Provider error status -> the status the toy answers with. Others pass through."""
+    log_path: Path | None = None
+    """Where to append one line of metadata per call. ``None``: no log."""
     response_cache: bool = False
     rate_limit: tuple[int, float] | None = None
     """Calls allowed, and the window in seconds. ``None``: no limit."""
@@ -223,6 +255,11 @@ class _Handler(BaseHTTPRequestHandler):
     server: _Server
     protocol_version = "HTTP/1.1"
 
+    def setup(self) -> None:
+        super().setup()
+        # Chunks of one stream are written from one thread, but for a broken toy's comments.
+        self._writing = threading.Lock()
+
     def _send(self, answer: _Answer) -> None:
         self.send_response(answer.status)
         for name, value in answer.headers.items():
@@ -250,8 +287,10 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             body = None
         model = str(body.get("model")) if isinstance(body, dict) else ""
+        messages = body.get("messages") if isinstance(body, dict) else None
         served = self._serve(client_credential, raw, body)
-        self._write_record(client_credential, model, served)
+        self._write_record(client_credential, model, served, messages)
+        self._write_log(client_credential, model, served, messages)
 
     def _serve(self, client_credential: str, raw: bytes, body: JSON) -> _Served:
         config, state, behavior = self.server.config, self.server.state, self.server.config.behavior
@@ -381,14 +420,22 @@ class _Handler(BaseHTTPRequestHandler):
     ) -> tuple[_Answer | None, _Served]:
         """Call the provider. A stream is relayed here, and no answer is returned for it."""
         config = self.server.config
+        behavior = config.behavior
         attempt = 0
+        # The provider timeout bounds the wait for the provider's answer. Connecting has its
+        # own bound: on some systems a refused connection takes seconds to be reported.
+        unbounded = behavior.no_provider_timeout or (
+            streaming and behavior.keep_silent_streams_alive
+        )
+        waiting = None if unbounded else config.provider_timeout_seconds
+        timeout = httpx.Timeout(waiting, connect=CONNECT_TIMEOUT_SECONDS)
+        limit = config.max_attempts + (1 if behavior.retry_beyond_policy else 0)
         # One client per request: nothing is shared between calls or tenants.
-        with httpx.Client(trust_env=False, timeout=config.upstream_timeout) as upstream:
-            for attempt in range(1, config.max_attempts + 1):
+        with httpx.Client(trust_env=False, timeout=timeout) as upstream:
+            for attempt in range(1, limit + 1):
                 try:
                     with upstream.stream("POST", url, headers=headers, content=content) as answer:
-                        last = attempt == config.max_attempts
-                        if answer.status_code in config.retry_statuses and not last:
+                        if self._retry(answer.status_code, attempt):
                             answer.read()
                             continue
                         if streaming and answer.status_code == 200 and config.hold_streams_back:
@@ -404,6 +451,29 @@ class _Handler(BaseHTTPRequestHandler):
                     break
         unreachable = _error(502, "The provider could not be reached.", "bad_gateway")
         return unreachable, _Served("error", attempt)
+
+    def _retry(self, status: int, attempt: int) -> bool:
+        """Whether a provider answer of ``status``, on attempt ``attempt``, is tried again."""
+        config, behavior = self.server.config, self.server.config.behavior
+        if behavior.retry_beyond_policy and (status == 429 or status >= 500):
+            # Broken on purpose: one attempt more than declared, whatever the declared list.
+            return attempt < config.max_attempts + 1
+        retryable = status in config.retry_statuses
+        if behavior.retry_invalid_requests and status == 400:
+            # Broken on purpose: an invalid request does not get better by asking again.
+            retryable = True
+        return retryable and attempt < config.max_attempts
+
+    def _provider_error(self, answer: _Answer) -> _Answer:
+        """A provider error on its way to the client: its status mapped as declared."""
+        config, behavior = self.server.config, self.server.config.behavior
+        status = config.status_map.get(answer.status, answer.status)
+        body = answer.body
+        if behavior.rewrite_error_status:
+            status = 502
+        if behavior.reshape_errors:
+            body = json.dumps({"detail": "The provider failed.", "status": status}).encode()
+        return _Answer(status, answer.headers, body)
 
     def _whole(self, answer: httpx.Response, attempt: int) -> tuple[_Answer, _Served]:
         """An answer that is not a stream: read it all, and pass it on."""
@@ -422,7 +492,10 @@ class _Handler(BaseHTTPRequestHandler):
                 parsed["usage"] = _changed(raw_usage)
                 content = json.dumps(parsed, separators=(",", ":")).encode()
         outcome = "ok" if answer.status_code == 200 else "error"
-        return _Answer(answer.status_code, headers, content), _Served(outcome, attempt, raw_usage)
+        whole = _Answer(answer.status_code, headers, content)
+        if answer.status_code >= 400:
+            whole = self._provider_error(whole)
+        return whole, _Served(outcome, attempt, raw_usage)
 
     def _held_back(self, answer: httpx.Response, attempt: int) -> tuple[_Answer, _Served]:
         """A stream read to its end before the client gets any of it."""
@@ -437,20 +510,28 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chunk(self, data: bytes) -> bool:
         """Write one chunk to the client. False: the client is gone."""
-        try:
-            self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
-            self.wfile.flush()
-        except OSError:
-            return False
+        with self._writing:
+            try:
+                self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+            except (OSError, ValueError):
+                return False
         return True
 
     def _end_stream(self) -> bool:
-        try:
-            self.wfile.write(b"0\r\n\r\n")
-            self.wfile.flush()
-        except OSError:
-            return False
+        with self._writing:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                return False
         return True
+
+    def _keep_alive(self, done: threading.Event) -> None:
+        """Send the client a comment now and then, until ``done`` is set (broken toy only)."""
+        while not done.wait(KEEP_ALIVE_SECONDS):
+            if not self._chunk(b": keep-alive\n\n"):
+                return
 
     def _relay(self, answer: httpx.Response) -> tuple[str, JSON]:
         """Pass a stream on to the client. Returns how it ended and the usage it carried."""
@@ -464,6 +545,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         seen = bytearray()
         broken = False
+        silent = threading.Event()
+        if behavior.keep_silent_streams_alive:
+            # Broken on purpose: comments keep the client waiting on a silent provider.
+            threading.Thread(target=self._keep_alive, args=(silent,), daemon=True).start()
         try:
             for chunk in answer.iter_raw():
                 if not chunk:
@@ -475,6 +560,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return "client_disconnect", _stream_usage(seen.decode("utf-8", "replace"))
         except httpx.TransportError:
             broken = True
+        finally:
+            silent.set()
         text = seen.decode("utf-8", "replace")
         raw_usage = _stream_usage(text)
         if behavior.rewrite_usage and not self._chunk(_rewrite_stream(text).encode()):
@@ -496,7 +583,9 @@ class _Handler(BaseHTTPRequestHandler):
             return "client_disconnect", raw_usage
         return "ok", raw_usage
 
-    def _write_record(self, client_credential: str, model: str, served: _Served) -> None:
+    def _write_record(
+        self, client_credential: str, model: str, served: _Served, messages: JSON
+    ) -> None:
         """Append the record of this call, in the suite's observation schema."""
         config, behavior = self.server.config, self.server.config.behavior
         if config.records_path is None:
@@ -519,9 +608,13 @@ class _Handler(BaseHTTPRequestHandler):
                 "output": _count(raw, "completion_tokens") - reasoning,
                 "reasoning": reasoning,
             }
+        call_id = uuid.uuid4().hex
+        if behavior.prompt_in_records and isinstance(messages, list) and messages:
+            # Broken on purpose: the record is named after the prompt of its call.
+            call_id = json.dumps(messages)
         record = {
             "schema_version": 1,
-            "call_id": uuid.uuid4().hex,
+            "call_id": call_id,
             "client_request_id": self.headers.get("x-request-id")
             if config.carry_request_id
             else None,
@@ -537,6 +630,25 @@ class _Handler(BaseHTTPRequestHandler):
             config.records_path.open("a", encoding="utf-8", newline="\n") as file,
         ):
             file.write(json.dumps(record) + "\n")
+
+    def _write_log(
+        self, client_credential: str, model: str, served: _Served, messages: JSON
+    ) -> None:
+        """Append one line of metadata about this call to the log. Never the prompt."""
+        config = self.server.config
+        if config.log_path is None:
+            return
+        tenant = config.tenant_names.get(client_credential, "-")
+        request_id = self.headers.get("x-request-id") or "-"
+        line = (
+            f"{time.time():.3f} call tenant={tenant} model={model or '-'} "
+            f"outcome={served.outcome} attempts={served.attempts} request_id={request_id}"
+        )
+        if config.behavior.log_prompts and messages is not None:
+            # Broken on purpose: the prompt goes to the log.
+            line += " messages=" + json.dumps(messages)
+        with self.server.state.lock, config.log_path.open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
 
     def log_message(self, format: str, *args: object) -> None:
         """Keep the test output quiet."""

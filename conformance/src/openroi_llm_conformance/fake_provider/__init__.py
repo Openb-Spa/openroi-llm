@@ -6,6 +6,8 @@ from openroi_llm_conformance.fake_provider.faults import (
     Fault,
     PaceStream,
     RecordedError,
+    Stall,
+    SyntheticError,
 )
 from openroi_llm_conformance.fake_provider.log import (
     CREDENTIAL_OR_DESTINATION_FIELDS,
@@ -31,6 +33,8 @@ __all__ = [
     "RecordedError",
     "RequestRecord",
     "Route",
+    "Stall",
+    "SyntheticError",
     "TableError",
     "corpus_table",
     "load_route",

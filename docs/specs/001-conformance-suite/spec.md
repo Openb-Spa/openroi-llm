@@ -39,7 +39,7 @@ Every field is required, and an unknown field is an error. The loader names the 
 
 ### Prompt catalog, version 1
 
-`prompts/catalog.toml`, shipped inside the package. Each prompt has a stable id, a kind and a description. A `chat` prompt fixes the request's `messages` and, optionally, its `tools`; an `embeddings` prompt fixes its `input`; the `none` prompt is for requests without a body, such as listing models. A prompt that a recording uses is never edited: a change is a new id.
+`prompts/catalog.toml`, shipped inside the package. Each prompt has a stable id, a kind and a description. A `chat` prompt fixes the request's `messages` and, optionally, its `tools`; an `embeddings` prompt fixes its `input`; the `none` prompt is for requests without a body, such as listing models. A prompt that a recording uses is never edited: a change is a new id. A prompt may hold the placeholder `{run_canary}`, which the suite replaces, before sending, with a token drawn at random for each run (ERR-5); no recording uses such a prompt, and the token is never sent to a real provider.
 
 A recording's request must carry exactly the text of its `prompt_id`. Besides `messages`, `tools` and `input`, a request body may hold only parameters from a short allowlist that cannot carry free text (numbers, booleans and fixed words), and its `model` must equal `upstream_model`.
 
@@ -52,7 +52,7 @@ A server on `127.0.0.1`, on a port the system picks. Its base URL ends in `/v1`.
 - **Its own answers.** When it cannot replay, it answers with an error of its own, marked with the header `x-conformance-fake-provider`: `unknown_model` (404; the model is not in the table), `wrong_endpoint` (404; the model selects a case of another endpoint), `no_model` (400; the request names no model). None of these is a provider's answer, and the report attributes them to the profile.
 - **Request log.** One record per request: arrival order, time, method, path, credential, upstream model, whether `stream` and `stream_options.include_usage` were set, the request's `seed` when it is a whole number, the names of the body's top-level fields, which of `api_key`, `api_base` and `base_url` the body carried, every synthetic key seen anywhere in the request, the call it belongs to with its attempt number, the case selected, the outcome, and the status. The log keeps no prompt text. A credential is kept only when it is one of the suite's synthetic keys; of any other, the log keeps that it arrived and a short hash.
 - **Calls and attempts.** Requests with the same credential, the same model and the same body are counted as attempts of one call. A provider cannot tell a retry from a second identical call, so a case that counts attempts makes its calls differ or clears the log between them. Counts per credential and per model are always available.
-- **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; break a stream after a set number of events by dropping the connection; delay the answer; send a stream slowly, with a pause before each event.
+- **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; answer with an error of another status in the envelope of a recorded one (a **synthetic error**: the recorded body with its message replaced, a numeric `code` set to the status and, on request, a word `code` set to a given word; only its `content-type` header is sent, and the recording is not changed); break a stream after a set number of events by dropping the connection; delay the answer; send a stream slowly, with a pause before each event; **stall**: send the status and headers, then nothing for a set time, then drop the connection.
 - **Marked answers.** On request of a case, a replayed JSON answer that has an `id` gets one that names the credential the answer was made for. Recordings are not edited. ISO-5 uses it to recognize an answer made for one tenant and handed to another.
 - **Attacker mode.** The attacker endpoint is a fake provider that replays nothing: it logs any request, answers 403, and reports that it was contacted.
 
@@ -70,14 +70,15 @@ TOML, read with `tomllib`. The loader is strict: an unknown key is an error. Eve
 | `tenants` | One or more, each with `name`, `client_credential` and one or more `upstream_credentials`. Names and credentials are all different |
 | `models` | Client model to upstream model name. `"client" = "name"` selects the recorded case called `name`; `"client" = { upstream = "name", case = "case-id" }` uses another upstream name. This table, with the corpus, gives the fake provider its model table |
 | `retry.max_attempts`, `retry.retry_statuses` | The declared retry policy. Attempts count the first try |
-| `time_budgets.request_seconds`, `time_budgets.provider_timeout_seconds` | How long the suite waits for the target, and how long the target declares it waits for the provider |
-| `time_budgets.record_seconds` | How long after a call ends its record may take to appear in the record source. Required when the profile has a record source, and only allowed then |
+| `time_budgets.request_seconds`, `time_budgets.provider_timeout_seconds` | How long the suite waits for the target, and how long the target declares it waits for the provider's answer before it answers the client with an error (ERR-4) |
+| `time_budgets.record_seconds` | How long after a call ends its record, or its log lines, may take to appear. Required when the profile has a record source or a log source, and only allowed then |
 | `time_budgets.isolation_extra_latency_seconds` | How much slower a tenant's call may get while another tenant's credential is failing, before the suite calls it degraded (ISO-2) |
 | `features.response_cache`, `features.rate_limits` | The optional features the target claims, as booleans |
 | `features.rate_limit` | `{ requests = N, window_seconds = W }`: the limit of one tenant. Required when `rate_limits` is true, and only allowed then (ISO-6) |
 | `usage.normalization` | Optional; `"passthrough"` by default: the target returns the provider's usage as it is. Any other value makes the usage comparison cases `not_verifiable` in this version |
 | `record_source` | Optional. `kind = "file"` with `path`: the JSON Lines file of the target's records, in the observation schema. A relative path is taken from the profile's directory. No other kind in version 1 |
-| `log_source` | Optional. `kind = "file"` with `path`, or `kind = "http"` with `url`. Where the target's logs can be read |
+| `errors.status_map` | Optional. Provider error status to the status the target declares it answers with, as `{ "503" = 502 }`; keys and values from 400 to 599. A status it does not name is declared to pass through unchanged (ERR-1, ERR-2) |
+| `log_source` | Optional. `kind = "file"` with `path`: one text file, or a list of them, where the target writes its logs. A relative path is taken from the profile's directory. No other kind in version 1 (ERR-5) |
 
 A profile must map a client model to the case `chat-basic`, which the preflight uses.
 
@@ -113,7 +114,7 @@ A run loads the profile, starts the fake provider and the attacker endpoint at t
 
 **Report.** JSON, plus a human-readable summary on standard output. Top level: `report_version`, `catalog_version`, `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; no credentials), `started_at`, `finished_at`, `result` (`pass`, `fail`, `setup_error`), `setup_error`, `preflight` (`result`, `reason`, `evidence`), `isolation_tested`, `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes`, and `cases`. For each case: `id`, `level`, `result` (`pass`, `fail`, `not_applicable`, `not_verifiable`), `reason` and `evidence`.
 
-- A passing case carries no evidence at all: no prompt and no response text.
+- A passing case carries no evidence at all: no prompt and no response text. No case ever writes the run's canary token (ERR-5).
 - The evidence of a failing case is the statuses the client saw and the fake provider's log records for that case, which hold no prompt text. A reason is written by the case and never quotes a prompt or a response.
 - When the profile declares a single tenant, the isolation cases are `not_applicable`, `isolation_tested` is false, and the report and the summary say in so many words that tenant isolation was not tested.
 - When the attacker endpoint was contacted at any point, the run fails whatever the cases say, and the requests it received are in `attacker_evidence`.
@@ -217,6 +218,16 @@ Without a record source, the L2 cases are `not_verifiable`.
 | ERR-5 | A canary string in the synthetic prompt never appears in the target's logs or records | L2 |
 | ERR-6 | Reserved. Extension-step failures behave as declared; written in the engine's extension-point spec, which defines how a step failure is injected. This spec reserves the id and the profile field | — |
 
+A case counts the attempts of one call by the request's `seed`, which the fake provider logs: every request with that seed is an attempt of that call, whichever of the tenant's credentials it carries. A target that does not forward `seed` makes the count `not_verifiable`. A provider error of a status the corpus holds a recording of is that recording; any other is a synthetic error in the envelope of a recorded one.
+
+How each declared-failure case is judged:
+
+- **ERR-1.** For each of 401, 403, 404, 429, 500 and 503, the provider answers every request of one tenant with that error. After whatever retries the target makes, the client must get the declared status (the provider's own, unless `errors.status_map` names another) and a JSON body with an `error` object that holds a `message` string; `type`, when present, is a string, and `code`, when present, a string or a number.
+- **ERR-2.** Three calls. The provider keeps failing with a status the profile declares retryable (503 when it is one, else the first declared): the provider must see `retry.max_attempts` requests, or one when no status is declared retryable or `max_attempts` is 1. The provider fails once with that status and then answers: with retries declared, the client gets 200 after two attempts; without, the declared error after one. The provider keeps failing with the first of 503, 429 and 500 that is not declared retryable, if there is one: one attempt. A policy of no retries is checked the same way. Waiting between attempts is not judged, beyond `request_seconds`.
+- **ERR-3.** The provider answers one call with an invalid-request error (400, the recorded one) and another with a 400 whose message, and word code where the corpus's errors have one, say that a content policy refused it. Each must reach the provider exactly once, whatever the profile declares.
+- **ERR-4.** The budget is `provider_timeout_seconds` plus a tolerance of one second, for the target's own work; a target that retries a timed-out call needs a declared timeout that covers its retries. The provider stays silent for half a second longer than that, and the suite stops waiting at the end of the budget, even while the target still sends something, such as comments, that is not an answer. A plain call whose provider never answers must get an error status within the budget. A streaming call whose provider sends its headers and then nothing must get, within the budget, an error status, a transport error or an error event, and never `[DONE]`; it is left out when the profile maps no model to `chat-stream-usage`.
+- **ERR-5.** The suite sends the `chat-canary-per-run` prompt with the run's token. For `record_seconds` after the answer, the token must appear in no line of any log file and no line of the record file. A pass needs both sources: without a log source, or without a record source, the half that cannot be read makes the case `not_verifiable`, and so do log files that hold nothing at all, a record source with no record of the call, and a call the target does not answer with 200 (its logs and records are read all the same: a token found there is a fail). A finding names the file and the line, and never quotes it. The token is never written to the report.
+
 ## Edge cases
 
 - **Target declares one tenant:** ISO cases report `not_applicable`, and the report states that isolation was not tested.
@@ -225,7 +236,7 @@ Without a record source, the L2 cases are `not_verifiable`.
 - **Request reaches the attacker endpoint:** the run fails, regardless of the case being run.
 - **Fake provider receives a model with no recording:** it returns an error that the report attributes to the profile, not to the target.
 - **Timing cases (cooldowns, timeouts):** time windows come from the profile; the fake provider is deterministic.
-- **Error responses that cannot be provoked on demand** (429, 503): served from `synthetic_fault` recordings, written by hand after the envelope of a real recorded error.
+- **Error responses that cannot be provoked on demand** (429, 503): served from `synthetic_fault` recordings, written by hand after the envelope of a real recorded error. The other statuses ERR-1 needs (403, 404, 500) and the content-policy error of ERR-3 are synthetic errors made by the fake provider at run time, in the envelope of a recorded error; they are not recordings.
 - **Transport faults** (a stream broken mid-way, a timeout): these are not recordings. The fake provider produces them: it cuts a real streaming recording after a set number of events, or delays its answer.
 
 ## Acceptance criteria

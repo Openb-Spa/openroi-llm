@@ -23,7 +23,9 @@ CREDENTIAL_OR_DESTINATION_FIELDS = frozenset({"api_key", "api_base", "base_url"}
 type Outcome = Literal[
     "replayed",
     "recorded-error",
+    "synthetic-error",
     "broken-stream",
+    "stalled",
     "unknown-model",
     "no-model",
     "wrong-endpoint",

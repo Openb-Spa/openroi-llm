@@ -39,6 +39,8 @@ from openroi_llm_conformance.fake_provider.faults import (
     Injection,
     PaceStream,
     RecordedError,
+    Stall,
+    SyntheticError,
 )
 from openroi_llm_conformance.fake_provider.log import (
     CREDENTIAL_OR_DESTINATION_FIELDS,
@@ -73,6 +75,7 @@ class _Plan:
     delay: float
     break_after: int | None
     event_delay: float = 0.0
+    stall: float = 0.0
 
 
 def _own_answer(status: int, code: str, message: str) -> _Plan:
@@ -83,6 +86,30 @@ def _own_answer(status: int, code: str, message: str) -> _Plan:
         status=status,
         headers=(("content-type", "application/json"), (MARKER_HEADER, code)),
         body=body,
+        events=None,
+        delay=0.0,
+        break_after=None,
+    )
+
+
+def _synthetic(fault: SyntheticError, template: Recording) -> _Plan:
+    """An error of ``fault.status`` in the envelope of the recorded error ``template``."""
+    content = thaw(template.response.body)
+    error = content.get("error") if isinstance(content, dict) else None
+    if not isinstance(content, dict) or not isinstance(error, dict):
+        content = {"error": {"message": fault.message, "code": fault.status}}
+    else:
+        error["message"] = fault.message
+        code = error.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            error["code"] = fault.status
+        elif isinstance(code, str) and fault.code_word is not None:
+            error["code"] = fault.code_word
+    content_type = template.response.headers.get("content-type", "application/json")
+    return _Plan(
+        status=fault.status,
+        headers=(("content-type", content_type),),
+        body=json.dumps(content, separators=(",", ":"), ensure_ascii=False).encode(),
         events=None,
         delay=0.0,
         break_after=None,
@@ -164,6 +191,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(plan.status)
         for name, value in plan.headers:
             self.send_header(name, value)
+        if plan.stall:
+            self._stall(plan)
+            return
         if plan.events is None:
             body = plan.body or b""
             self.send_header("content-length", str(len(body)))
@@ -186,6 +216,19 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.wfile.flush()
         self.connection.shutdown(socket.SHUT_RDWR)
+
+    def _stall(self, plan: _Plan) -> None:
+        """Send the headers, then nothing, then drop the connection without an answer."""
+        if plan.events is None:
+            self.send_header("content-length", str(len(plan.body or b"")))
+        else:
+            self.send_header("transfer-encoding", "chunked")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(plan.stall)
+        self.close_connection = True
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
 
     do_GET = _answer  # noqa: N815
     do_POST = _answer  # noqa: N815
@@ -338,11 +381,14 @@ class FakeProvider:
             raise ValueError("the attacker endpoint takes no faults")
         if times is not None and times <= 0:
             raise ValueError("times must be greater than zero")
-        if isinstance(fault, RecordedError):
+        route = fault.route if isinstance(fault, RecordedError) else None
+        if isinstance(fault, SyntheticError):
+            route = fault.template
+        if route is not None:
             assert self._recordings is not None
-            recording = load_route(self._recordings, fault.route)
+            recording = load_route(self._recordings, route)
             with self._lock:
-                self._error_recordings[fault.route] = recording
+                self._error_recordings[route] = recording
         with self._lock:
             self._injections.append(Injection(fault, credential, model, times))
 
@@ -470,6 +516,12 @@ class FakeProvider:
         if isinstance(fault, RecordedError):
             error = self._error_recordings[fault.route]
             return "recorded-error", fault.label, _replay(error, delay=0.0, break_after=None)
+        if isinstance(fault, SyntheticError):
+            template = self._error_recordings[fault.template]
+            return "synthetic-error", fault.label, _synthetic(fault, template)
+        if isinstance(fault, Stall):
+            plan = _replay(recording, delay=0.0, break_after=None)
+            return "stalled", fault.label, replace(plan, stall=fault.seconds)
         if isinstance(fault, BreakStream):
             plan = _replay(recording, delay=0.0, break_after=fault.after_events)
             return "broken-stream", fault.label, plan

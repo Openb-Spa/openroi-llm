@@ -58,7 +58,8 @@ retry_statuses = [429, 503]
 [time_budgets]
 # How long the suite waits for the target.
 request_seconds = 10.0
-# How long the target declares it waits for the provider.
+# How long the target declares it waits for the provider's answer before it
+# answers the client with an error (ERR-4).
 provider_timeout_seconds = 5.0
 # How much slower a tenant's call may get while another tenant's credential is
 # failing, before the suite calls it degraded.
@@ -74,12 +75,17 @@ rate_limits = false
 # path = "records.jsonl"
 #
 # [log_source]
-# kind = "http"
-# url = "http://127.0.0.1:18080/logs"
+# kind = "file"
+# path = ["gateway.log"]
 #
-# With a record source, [time_budgets] also needs
+# With a record source or a log source, [time_budgets] also needs
 #   record_seconds = 2.0
-# the time a record may take to appear after its call ends.
+# the time a record, or a log line, may take to appear after its call ends.
+#
+# Optional: the status the target answers a provider error with, when it is
+# not the provider's own.
+# [errors]
+# status_map = { "503" = 502 }
 #
 # Optional: how the target reports usage. "passthrough", the default, means the
 # provider's usage block is returned as it is.

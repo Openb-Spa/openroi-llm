@@ -111,12 +111,16 @@ def test_without_a_record_source_the_l2_cases_are_not_verifiable(tmp_path: Path)
     assert report.counts["not_verifiable"] == 3
 
 
-def test_the_whole_catalog_so_far_passes_against_the_correct_toy(tmp_path: Path) -> None:
-    gateway = toy_setup.toy(tenants=3, records_path=tmp_path / toy_setup.RECORDS_FILE)
+def test_the_whole_catalog_passes_against_the_correct_toy(tmp_path: Path) -> None:
+    gateway = toy_setup.toy(
+        tenants=3,
+        records_path=tmp_path / toy_setup.RECORDS_FILE,
+        log_path=tmp_path / toy_setup.LOG_FILE,
+    )
     with gateway:
         report = run_suite(
             toy_setup.write_profile(
-                tmp_path, toy_setup.profile_text(gateway.url, tenants=3, records=True)
+                tmp_path, toy_setup.profile_text(gateway.url, tenants=3, records=True, logs=True)
             ),
             toy_setup.CORPUS,
             out=io.StringIO(),
@@ -125,7 +129,7 @@ def test_the_whole_catalog_so_far_passes_against_the_correct_toy(tmp_path: Path)
         )
 
     assert report.setup_error is None, report.setup_error
-    assert report.counts == {"pass": 14, "fail": 0, "not_applicable": 2, "not_verifiable": 0}
+    assert report.counts == {"pass": 19, "fail": 0, "not_applicable": 2, "not_verifiable": 0}
     assert report.result == "pass"
     _no_prompt_text(report)
 
@@ -438,4 +442,12 @@ def test_every_behavior_switch_is_known() -> None:
         "drop_raw_usage",
         "no_record_on_disconnect",
         "swallow_stream_error",
+        "reshape_errors",
+        "rewrite_error_status",
+        "retry_beyond_policy",
+        "retry_invalid_requests",
+        "no_provider_timeout",
+        "keep_silent_streams_alive",
+        "log_prompts",
+        "prompt_in_records",
     }

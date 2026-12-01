@@ -498,7 +498,7 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert (
-        "Result: PASS (11 passed, 0 failed, 2 not applicable, 3 not verifiable)" in completed.stdout
+        "Result: PASS (15 passed, 0 failed, 2 not applicable, 4 not verifiable)" in completed.stdout
     )
     document = json.loads(report_path.read_text(encoding="utf-8"))
     assert document["result"] == "pass"
@@ -510,7 +510,7 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
         "ISO-5",
         "ISO-6",
     ]
-    assert len(document["cases"]) == 16
+    assert len(document["cases"]) == 21
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

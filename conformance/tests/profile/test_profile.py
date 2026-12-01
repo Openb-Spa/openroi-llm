@@ -131,14 +131,25 @@ def test_sources_are_read_and_checked() -> None:
             "isolation_extra_latency_seconds = 0.5\nrecord_seconds = 2",
         )
         + '\n[record_source]\nkind = "file"\npath = "records.jsonl"\n'
-        + '\n[log_source]\nkind = "http"\nurl = "http://127.0.0.1:8080/logs/"\n'
+        + '\n[log_source]\nkind = "file"\npath = ["gateway.log", "logs/access.log"]\n'
     )
 
     profile = parse_profile(text, source="profile.toml")
 
-    assert profile.record_source == Source("file", "records.jsonl")
+    assert profile.record_source == Source("file", ("records.jsonl",))
+    assert profile.record_source.location == "records.jsonl"
     assert profile.time_budgets.record_seconds == 2.0
-    assert profile.log_source == Source("http", "http://127.0.0.1:8080/logs")
+    assert profile.log_source == Source("file", ("gateway.log", "logs/access.log"))
+
+
+def test_a_log_source_may_be_one_file() -> None:
+    text = WITH_RECORDS_EARLY + '\n[log_source]\nkind = "file"\npath = "gateway.log"\n'
+
+    profile = parse_profile(text, source="profile.toml")
+
+    assert profile.log_source == Source("file", ("gateway.log",))
+    assert profile.record_source is None
+    assert profile.time_budgets.record_seconds == 1.5
 
 
 def test_ephemeral_ports_are_accepted_by_the_loader() -> None:
@@ -292,8 +303,16 @@ def test_an_invalid_profile_is_an_error_that_names_the_place(
             WITH_RECORDS_EARLY + "\n[record_source]\nkind = 'file'\npath = 'x'\nurl = 'y'\n",
             "record_source.url",
         ),
-        (VALID + "\n[log_source]\nkind = 'http'\nurl = 'not a url'\n", "log_source.url"),
-        (VALID + "\n[log_source]\nkind = 'http'\n", "log_source.url"),
+        # In version 1 a log source is one or more files.
+        (WITH_RECORDS_EARLY + "\n[log_source]\nkind = 'http'\nurl = 'x'\n", "log_source.kind"),
+        (WITH_RECORDS_EARLY + "\n[log_source]\nkind = 'file'\npath = []\n", "log_source.path"),
+        (WITH_RECORDS_EARLY + "\n[log_source]\nkind = 'file'\npath = [3]\n", "log_source.path"),
+        (WITH_RECORDS_EARLY + "\n[log_source]\nkind = 'file'\n", "log_source.path"),
+        # A record source is one file.
+        (
+            WITH_RECORDS_EARLY + "\n[record_source]\nkind = 'file'\npath = ['a', 'b']\n",
+            "record_source.path",
+        ),
         ("record_source = 3\n" + VALID, "record_source"),
     ],
 )
@@ -442,6 +461,11 @@ def test_a_declared_usage_normalization_is_read() -> None:
             + "\n[record_source]\nkind = 'file'\npath = 'r.jsonl'\n",
             "time_budgets.record_seconds",
         ),
+        # A log source needs the time too.
+        (
+            VALID + "\n[log_source]\nkind = 'file'\npath = 'g.log'\n",
+            "time_budgets.record_seconds",
+        ),
         # In version 1 a record source is a file.
         (
             WITH_RECORDS + "\n[record_source]\nkind = 'http'\nurl = 'http://127.0.0.1:1/r'\n",
@@ -450,4 +474,36 @@ def test_a_declared_usage_normalization_is_read() -> None:
     ],
 )
 def test_the_usage_and_record_fields_are_checked(text: str, where: str) -> None:
+    assert _error(text).where == where
+
+
+# Fields added with the declared-failure cases.
+
+
+def test_errors_pass_through_unless_a_status_map_says_otherwise() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+    assert profile.declared_status(503) == 503
+    assert dict(profile.error_statuses) == {}
+
+    mapped = parse_profile(
+        'errors = { status_map = { "503" = 502, "404" = 400 } }\n' + VALID, source="profile.toml"
+    )
+    assert dict(mapped.error_statuses) == {503: 502, 404: 400}
+    assert mapped.declared_status(503) == 502
+    assert mapped.declared_status(401) == 401
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ("errors = 3\n" + VALID, "errors"),
+        ("errors = {}\n" + VALID, "errors.status_map"),
+        ("errors = { status_map = {}, other = 1 }\n" + VALID, "errors.other"),
+        ('errors = { status_map = { "abc" = 500 } }\n' + VALID, "errors.status_map.abc"),
+        ('errors = { status_map = { "200" = 500 } }\n' + VALID, "errors.status_map.200"),
+        ('errors = { status_map = { "503" = 200 } }\n' + VALID, "errors.status_map.503"),
+        ('errors = { status_map = { "503" = "x" } }\n' + VALID, "errors.status_map.503"),
+    ],
+)
+def test_the_error_status_map_is_checked(text: str, where: str) -> None:
     assert _error(text).where == where

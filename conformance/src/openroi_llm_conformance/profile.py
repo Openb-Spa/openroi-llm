@@ -11,8 +11,10 @@ never hold a real secret.
 
 import hashlib
 import tomllib
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
@@ -20,9 +22,9 @@ from openroi_llm_conformance.recordings.check import is_synthetic_key
 
 PROFILE_VERSION = 1
 
-type SourceKind = Literal["file", "http"]
+# In version 1 the record source and the log source are files, and nothing else.
+type SourceKind = Literal["file"]
 
-_SOURCE_KINDS = ("file", "http")
 _MAX_PORT = 65535
 
 
@@ -73,8 +75,8 @@ class TimeBudgets:
 
     ``provider_timeout_seconds``: how long the target declares it waits for the provider.
 
-    ``record_seconds``: how long after a call ends its record may take to appear in the
-    record source. Set exactly when the profile has a record source.
+    ``record_seconds``: how long after a call ends its record, or its log lines, may take
+    to appear. Set exactly when the profile has a record source or a log source.
 
     ``isolation_extra_latency_seconds``: how much slower a tenant's call may get while
     another tenant's credential is failing, before the suite calls it degraded.
@@ -108,10 +110,19 @@ class Features:
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    """Where the target's per-call records, or its logs, can be read."""
+    """Where the target's per-call records, or its logs, can be read.
+
+    ``locations`` holds one path for the record source, and one or more for the
+    log source. A relative path is taken from the profile's directory.
+    """
 
     kind: SourceKind
-    location: str
+    locations: tuple[str, ...]
+
+    @property
+    def location(self) -> str:
+        """The first, and for a record source the only, path."""
+        return self.locations[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +143,12 @@ class Profile:
     log_source: Source | None
     sha256: str
     usage_normalization: str = "passthrough"
+    error_statuses: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({}))
+    """Provider status -> the status the target declares it answers with. Others pass through."""
+
+    def declared_status(self, provider_status: int) -> int:
+        """The status the target declares for a provider error of ``provider_status``."""
+        return self.error_statuses.get(provider_status, provider_status)
 
     def model_for(self, case: str) -> ModelMapping | None:
         """The first mapping that selects ``case``, if the profile has one."""
@@ -210,18 +227,37 @@ def _http_url(table: _Table, key: str) -> str:
     return value.rstrip("/")
 
 
-def _source(root: _Table, key: str, kinds: tuple[str, ...] = _SOURCE_KINDS) -> Source | None:
+def _source(root: _Table, key: str, *, several: bool) -> Source | None:
+    """A record source (one file) or a log source (one file, or a list of files)."""
     if key not in root.value:
         return None
     table = root.table(key)
     kind = table.text("kind") if "kind" in table.value else ""
-    if kind not in kinds:
-        raise table.error("kind", f"must be one of {', '.join(kinds)}")
-    if kind == "file":
-        table.only(("kind", "path"))
-        return Source(kind="file", location=table.text("path"))
-    table.only(("kind", "url"))
-    return Source(kind="http", location=_http_url(table, "url"))
+    if kind != "file":
+        raise table.error("kind", 'must be "file", the only kind in version 1')
+    table.only(("kind", "path"))
+    value = table.value["path"]
+    if several and isinstance(value, list):
+        if not value or not all(isinstance(item, str) and item.strip() for item in value):
+            raise table.error("path", "must be a path, or a non-empty list of paths")
+        return Source(kind="file", locations=tuple(value))
+    return Source(kind="file", locations=(table.text("path"),))
+
+
+def _error_statuses(root: _Table) -> Mapping[int, int]:
+    """The ``errors.status_map`` table: provider status -> declared status."""
+    if "errors" not in root.value:
+        return MappingProxyType({})
+    errors = root.table("errors")
+    errors.only(("status_map",))
+    table = errors.table("status_map")
+    mapping: dict[int, int] = {}
+    for key in table.value:
+        text = str(key)
+        if not text.isdigit() or not 400 <= int(text) <= 599:
+            raise table.error(text, "a key must be an HTTP error status, from 400 to 599")
+        mapping[int(text)] = table.integer(text, least=400, most=599)
+    return MappingProxyType(mapping)
 
 
 def _tenants(root: _Table) -> tuple[Tenant, ...]:
@@ -296,7 +332,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
             "time_budgets",
             "features",
         ),
-        optional=("record_source", "log_source", "usage"),
+        optional=("record_source", "log_source", "usage", "errors"),
     )
     version = data["profile_version"]
     if isinstance(version, bool) or version != PROFILE_VERSION:
@@ -329,13 +365,15 @@ def parse_profile(text: str, *, source: str) -> Profile:
         ("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"),
         optional=("record_seconds",),
     )
-    # In version 1 a record source is a JSON Lines file, and nothing else.
-    record_source = _source(root, "record_source", kinds=("file",))
-    if (record_source is not None) != ("record_seconds" in budgets.value):
+    record_source = _source(root, "record_source", several=False)
+    log_source = _source(root, "log_source", several=True)
+    has_sources = record_source is not None or log_source is not None
+    if has_sources != ("record_seconds" in budgets.value):
         raise budgets.error(
-            "record_seconds", "is required when the profile has a record source, and only then"
+            "record_seconds",
+            "is required when the profile has a record source or a log source, and only then",
         )
-    record_seconds = budgets.number("record_seconds") if record_source is not None else None
+    record_seconds = budgets.number("record_seconds") if has_sources else None
 
     usage_normalization = "passthrough"
     if "usage" in data:
@@ -385,8 +423,9 @@ def parse_profile(text: str, *, source: str) -> Profile:
             rate_limit=rate_limit,
         ),
         record_source=record_source,
-        log_source=_source(root, "log_source"),
+        log_source=log_source,
         usage_normalization=usage_normalization,
+        error_statuses=_error_statuses(root),
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
 
