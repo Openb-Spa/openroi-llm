@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,7 @@ from openroi_llm_conformance.fake_provider import (
     TableError,
     corpus_table,
     load_route,
+    response_marker,
 )
 from openroi_llm_conformance.recordings.format import Recording
 
@@ -732,3 +734,79 @@ def test_a_client_that_leaves_mid_stream_does_not_break_the_provider(
         next(response.iter_raw())
 
     assert _chat(client, provider, "chat-basic").status_code == 200
+
+
+# The seed of a request, and marked answers.
+
+
+@pytest.mark.parametrize(
+    ("value", "logged"), [(7, 7), (0, 0), ("7", None), (7.5, None), (True, None), (None, None)]
+)
+def test_the_log_keeps_the_seed_of_a_request(
+    client: httpx.Client, provider: FakeProvider, value: JSON, logged: int | None
+) -> None:
+    _chat(client, provider, "chat-basic", seed=value)
+
+    assert provider.requests[0].seed == logged
+
+
+def test_a_request_without_a_seed_has_none(client: httpx.Client, provider: FakeProvider) -> None:
+    _chat(client, provider, "chat-basic")
+
+    assert provider.requests[0].seed is None
+
+
+def test_marked_answers_say_which_credential_they_were_made_for(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    recorded_id = _chat(client, provider, "chat-basic").json()["id"]
+
+    provider.mark_answers = True
+    for_a = _chat(client, provider, "chat-basic", credential=TENANT_A).json()
+    for_b = _chat(client, provider, "chat-basic", credential=TENANT_B).json()
+    unknown = client.post(provider.url + CHAT, json={"model": "chat-basic"}).json()
+    provider.mark_answers = False
+    after = _chat(client, provider, "chat-basic").json()
+
+    assert for_a["id"] == response_marker(TENANT_A)
+    assert for_b["id"] == response_marker(TENANT_B)
+    assert for_a["id"] != for_b["id"]
+    assert TENANT_A not in for_a["id"]
+    assert unknown["id"] == recorded_id
+    assert after["id"] == recorded_id
+    assert {key: value for key, value in for_a.items() if key != "id"} == {
+        key: value for key, value in after.items() if key != "id"
+    }
+
+
+def test_marking_leaves_streams_errors_and_bodies_without_an_id_alone(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    events = _recorded("chat-stream").response.events
+    assert events is not None
+    provider.mark_answers = True
+
+    stream = _chat(client, provider, "chat-stream", stream=True)
+    error = _chat(client, provider, "error-400")
+
+    assert stream.content == "".join(events).encode()
+    assert error.json() == thaw(_recorded("error-400").response.body)
+
+
+def test_many_connections_opened_at_the_same_instant_are_all_answered(
+    provider: FakeProvider,
+) -> None:
+    """Far more connections at once than the standard library's default backlog of 5."""
+    connections = 100
+    start = threading.Barrier(connections)
+
+    def call(number: int) -> int:
+        with httpx.Client(trust_env=False, timeout=10.0) as http:
+            start.wait(timeout=10)
+            return _chat(http, provider, "chat-basic", seed=number).status_code
+
+    with ThreadPoolExecutor(max_workers=connections) as pool:
+        statuses = list(pool.map(call, range(connections)))
+
+    assert statuses == [200] * connections
+    assert sorted(record.seed or 0 for record in provider.requests) == list(range(connections))

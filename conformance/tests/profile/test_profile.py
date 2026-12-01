@@ -9,6 +9,7 @@ from openroi_llm_conformance.profile import (
     PROFILE_VERSION,
     ModelMapping,
     ProfileError,
+    RateLimit,
     Source,
     Tenant,
     load_profile,
@@ -53,6 +54,7 @@ retry_statuses = [429, 503]
 [time_budgets]
 request_seconds = 10
 provider_timeout_seconds = 2.5
+isolation_extra_latency_seconds = 0.5
 
 [features]
 response_cache = true
@@ -314,3 +316,74 @@ def test_load_profile_reports_a_file_it_cannot_read(tmp_path: Path) -> None:
         load_profile(missing)
     with pytest.raises(ProfileError, match="not UTF-8"):
         load_profile(binary)
+
+
+# Fields added with the isolation cases.
+
+
+def test_the_isolation_latency_bound_is_read() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+
+    assert profile.time_budgets.isolation_extra_latency_seconds == 0.5
+
+
+def test_a_declared_rate_limit_is_read() -> None:
+    text = _changed(
+        "rate_limits = false",
+        "rate_limits = true\nrate_limit = { requests = 5, window_seconds = 2 }",
+    )
+
+    features = parse_profile(text, source="profile.toml").features
+
+    assert features.rate_limits
+    assert features.rate_limit == RateLimit(requests=5, window_seconds=2.0)
+
+
+def test_without_rate_limits_there_is_no_limit() -> None:
+    assert parse_profile(VALID, source="profile.toml").features.rate_limit is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "where"),
+    [
+        (
+            "isolation_extra_latency_seconds = 0.5",
+            "",
+            "time_budgets.isolation_extra_latency_seconds",
+        ),
+        (
+            "isolation_extra_latency_seconds = 0.5",
+            "isolation_extra_latency_seconds = 0",
+            "time_budgets.isolation_extra_latency_seconds",
+        ),
+        ("rate_limits = false", "rate_limits = true", "features.rate_limit"),
+        (
+            "rate_limits = false",
+            "rate_limits = false\nrate_limit = { requests = 5, window_seconds = 2 }",
+            "features.rate_limit",
+        ),
+        (
+            "rate_limits = false",
+            "rate_limits = true\nrate_limit = { requests = 0, window_seconds = 2 }",
+            "features.rate_limit.requests",
+        ),
+        (
+            "rate_limits = false",
+            "rate_limits = true\nrate_limit = { requests = 5, window_seconds = 0 }",
+            "features.rate_limit.window_seconds",
+        ),
+        (
+            "rate_limits = false",
+            "rate_limits = true\nrate_limit = { requests = 5 }",
+            "features.rate_limit.window_seconds",
+        ),
+        (
+            "rate_limits = false",
+            "rate_limits = true\nrate_limit = { requests = 5, window_seconds = 2, burst = 1 }",
+            "features.rate_limit.burst",
+        ),
+        ("rate_limits = false", "rate_limits = true\nrate_limit = 5", "features.rate_limit"),
+    ],
+)
+def test_the_new_fields_are_checked(old: str, new: str, where: str) -> None:
+    assert _error(_changed(old, new)).where == where

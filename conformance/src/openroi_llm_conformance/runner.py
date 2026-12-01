@@ -17,7 +17,7 @@ A run ends in one of three ways, which are also its exit codes:
 import contextlib
 import io
 import sys
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
@@ -51,6 +51,7 @@ from openroi_llm_conformance.report import (
 
 # The recorded case the preflight uses. Every profile must map a model to it.
 PREFLIGHT_CASE = "chat-basic"
+PREFLIGHT_SEED = 1000
 
 SINGLE_TENANT_REASON = "the profile declares a single tenant; isolation was not tested"
 
@@ -71,12 +72,16 @@ class _Collector:
         attacker: FakeProvider,
         catalog: Catalog,
         client: httpx.Client,
+        corpus: Mapping[str, Route],
+        only_cases: Sequence[str] | None = None,
     ) -> None:
         self.profile = profile
         self.provider = provider
         self.attacker = attacker
         self.catalog = catalog
         self.client = client
+        self.corpus = corpus
+        self.only_cases = None if only_cases is None else frozenset(only_cases)
         self.entries: list[CaseEntry] = []
         self._contexts: dict[str, Context] = {}
         self._done: set[str] = set()
@@ -92,12 +97,28 @@ class _Collector:
             attacker=self.attacker,
             catalog=self.catalog,
             client=self.client,
+            corpus=self.corpus,
             first_request=len(self.provider.requests) + 1,
         )
         self._contexts[request.node.nodeid] = context
         if info.id.startswith("ISO-") and len(self.profile.tenants) < 2:
             raise NotApplicable(SINGLE_TENANT_REASON)
-        yield context
+        try:
+            yield context
+        finally:
+            # A case leaves the fake provider as it found it, whatever its verdict.
+            self.provider.clear_faults()
+            self.provider.mark_answers = False
+
+    def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
+        if self.only_cases is None:
+            return
+        items[:] = [
+            item
+            for item in items
+            if (info := case_info(getattr(item, "function", None))) is not None
+            and info.id in self.only_cases
+        ]
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_makereport(
@@ -140,7 +161,8 @@ class _Collector:
         return CaseEntry(case_id, level, "fail", reason, evidence)
 
 
-def _model_table(profile: Profile, recordings: Path) -> dict[str, Route]:
+def _model_table(profile: Profile, recordings: Path) -> tuple[dict[str, Route], dict[str, Route]]:
+    """The fake provider's model table, and the corpus's own table of cases."""
     try:
         corpus = corpus_table(recordings, profile.corpus_provider)
     except (TableError, ValueError) as error:
@@ -165,7 +187,7 @@ def _model_table(profile: Profile, recordings: Path) -> dict[str, Route]:
                 "the preflight uses it",
             )
         )
-    return table
+    return table, corpus
 
 
 def _preflight(
@@ -179,10 +201,15 @@ def _preflight(
     mapping = profile.model_for(PREFLIGHT_CASE)
     assert mapping is not None
     recorded = CASES[PREFLIGHT_CASE]
-    body = build_body(recorded, mapping.client_model, catalog)
     statuses: list[JSON] = []
-    for tenant in profile.tenants:
+    for index, tenant in enumerate(profile.tenants):
         before = len(provider.requests)
+        body = build_body(recorded, mapping.client_model, catalog)
+        assert body is not None
+        # Each tenant's request differs by its seed, so that a response cache in the
+        # target does not answer one tenant's preflight with another's. Whether such
+        # a cache keeps tenants apart is a question for the cases, not for the setup.
+        body["seed"] = PREFLIGHT_SEED + index
 
         def evidence(first: int = before) -> dict[str, JSON]:
             return {
@@ -268,11 +295,15 @@ def run_suite(
     *,
     report_path: Path | None = None,
     case_modules: Sequence[Path] | None = None,
+    only_cases: Sequence[str] | None = None,
     out: TextIO | None = None,
     allow_ephemeral_ports: bool = False,
     on_started: Callable[[FakeProvider, FakeProvider], None] | None = None,
 ) -> Report:
     """Run the suite against the target a profile describes, and return the report.
+
+    ``only_cases`` limits the run to the cases with those ids; the suite's own
+    tests use it to run one case against one broken gateway.
 
     ``allow_ephemeral_ports`` and ``on_started`` are for in-process use, such
     as the suite's own toy gateways: with port 0 the system picks the ports,
@@ -302,7 +333,7 @@ def run_suite(
             )
         if not recordings.is_dir():
             raise _Setup(SetupError("recordings", "the recordings directory does not exist"))
-        table = _model_table(profile, recordings)
+        table, corpus = _model_table(profile, recordings)
         catalog = load_catalog()
 
         try:
@@ -331,7 +362,7 @@ def run_suite(
             if report.preflight.result != "pass":
                 raise _Setup(SetupError("preflight", report.preflight.reason))
             provider.clear_log()
-            collector = _Collector(profile, provider, attacker, catalog, client)
+            collector = _Collector(profile, provider, attacker, catalog, client, corpus, only_cases)
             try:
                 _run_cases(collector, list(case_modules or case_module_paths()))
             finally:
