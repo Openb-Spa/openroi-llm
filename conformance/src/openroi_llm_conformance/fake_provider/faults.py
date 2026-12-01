@@ -22,6 +22,33 @@ class RecordedError:
 
 
 @dataclass(frozen=True, slots=True)
+class SyntheticError:
+    """Answer with ``status`` and an error body in the envelope of a recorded error.
+
+    For a status the corpus has no recording of, such as 403, 404 or 500. The
+    body is the template's, with its message replaced by ``message`` and a
+    numeric ``code`` replaced by ``status``; when the template's code is a word
+    and ``code_word`` is given, the code becomes that word. Only the template's
+    ``content-type`` header is sent. The recording itself is not changed.
+    """
+
+    status: int
+    template: Route
+    message: str
+    code_word: str | None = None
+
+    def __post_init__(self) -> None:
+        if not 400 <= self.status <= 599:
+            raise ValueError("status must be an HTTP error status, from 400 to 599")
+        if not self.message.strip():
+            raise ValueError("message must not be empty")
+
+    @property
+    def label(self) -> str:
+        return f"synthetic-error:{self.status}"
+
+
+@dataclass(frozen=True, slots=True)
 class BreakStream:
     """Send the first ``after_events`` events of the stream, then drop the connection.
 
@@ -74,7 +101,26 @@ class PaceStream:
         return f"pace-stream:{self.seconds_between_events:g}"
 
 
-type Fault = RecordedError | BreakStream | Delay | PaceStream
+@dataclass(frozen=True, slots=True)
+class Stall:
+    """Send the status and the headers, then nothing for ``seconds``, then drop the connection.
+
+    A provider that has started to answer and then goes silent. A case uses it
+    to see whether the target gives up within its declared time.
+    """
+
+    seconds: float
+
+    def __post_init__(self) -> None:
+        if self.seconds <= 0:
+            raise ValueError("seconds must be greater than zero")
+
+    @property
+    def label(self) -> str:
+        return f"stall:{self.seconds:g}"
+
+
+type Fault = RecordedError | SyntheticError | BreakStream | Delay | PaceStream | Stall
 
 
 @dataclass(slots=True)

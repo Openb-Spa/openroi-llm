@@ -27,6 +27,14 @@ MODELS = {
 RATE_LIMIT_REQUESTS = 3
 RATE_LIMIT_WINDOW_SECONDS = 1.0
 
+# How long the toy waits for the provider, and the profile declares it does. Short, so
+# that ERR-4 does not slow every run down; long next to a fake provider that answers in
+# milliseconds. The ERR-4 tests use a shorter one still.
+PROVIDER_TIMEOUT_SECONDS = 2.0
+
+# The name of the log file, next to the profile, when the toy writes a log.
+LOG_FILE = "toy.log"
+
 # The name of the record file, next to the profile, when the toy writes records.
 RECORDS_FILE = "records.jsonl"
 # How long the profile lets a record take to appear. The toy writes it as the call
@@ -52,8 +60,20 @@ def toy(
     carry_request_id: bool = True,
     hold_streams_back: bool = False,
     models: dict[str, str] | None = None,
+    log_path: Path | None = None,
+    provider_timeout: float = PROVIDER_TIMEOUT_SECONDS,
+    max_attempts: int = 2,
+    retry_statuses: tuple[int, ...] = (429, 503),
+    status_map: dict[int, int] | None = None,
+    rate_limit: tuple[int, float] | None = None,
 ) -> ToyGateway:
-    """A toy gateway that knows the first ``tenants`` tenants. Not started yet."""
+    """A toy gateway that knows the first ``tenants`` tenants. Not started yet.
+
+    ``rate_limit`` sets the toy's limit without the profile declaring one: a test
+    that needs the toy to refuse a call uses it.
+    """
+    if rate_limits:
+        rate_limit = (RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
     chosen = list(TENANTS.items())[:tenants]
     return ToyGateway(
         ToyConfig(
@@ -62,10 +82,15 @@ def toy(
             tenant_names={client: name for name, (client, _) in chosen},
             models=dict(MODELS if models is None else models),
             response_cache=response_cache,
-            rate_limit=(RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS) if rate_limits else None,
+            rate_limit=rate_limit,
             records_path=records_path,
             carry_request_id=carry_request_id,
             hold_streams_back=hold_streams_back,
+            log_path=log_path,
+            provider_timeout_seconds=provider_timeout,
+            max_attempts=max_attempts,
+            retry_statuses=retry_statuses,
+            status_map=dict(status_map or {}),
             behavior=behavior or Behavior(),
         )
     )
@@ -82,7 +107,12 @@ def profile_text(
     response_cache: bool = False,
     rate_limits: bool = False,
     records: bool = False,
+    logs: bool = False,
     normalization: str | None = None,
+    provider_timeout: float = PROVIDER_TIMEOUT_SECONDS,
+    max_attempts: int = 2,
+    retry_statuses: tuple[int, ...] = (429, 503),
+    status_map: dict[int, int] | None = None,
     extra: str = "",
 ) -> str:
     """The text of a profile for the toy gateway."""
@@ -92,8 +122,13 @@ def profile_text(
     ]
     if records:
         lines.append(f'record_source = {{ kind = "file", path = "{RECORDS_FILE}" }}')
+    if logs:
+        lines.append(f'log_source = {{ kind = "file", path = ["{LOG_FILE}"] }}')
     if normalization is not None:
         lines.append(f'usage = {{ normalization = "{normalization}" }}')
+    if status_map:
+        pairs = ", ".join(f'"{key}" = {value}' for key, value in status_map.items())
+        lines.append(f"errors = {{ status_map = {{ {pairs} }} }}")
     lines += [
         "[target]",
         f'base_url = "{target_url}"',
@@ -104,16 +139,16 @@ def profile_text(
         "[corpus]",
         'provider = "openrouter"',
         "[retry]",
-        "max_attempts = 2",
-        "retry_statuses = [429, 503]",
+        f"max_attempts = {max_attempts}",
+        f"retry_statuses = [{', '.join(str(status) for status in retry_statuses)}]",
         "[time_budgets]",
         "request_seconds = 5.0",
-        "provider_timeout_seconds = 5.0",
+        f"provider_timeout_seconds = {provider_timeout}",
         # Generous on purpose: the broken toy of ISO-2 fails by refusing calls, not by
         # being slow, and a tight bound would make the correct toy fail on a busy machine.
         "isolation_extra_latency_seconds = 2.0",
     ]
-    if records:
+    if records or logs:
         lines.append(f"record_seconds = {RECORD_SECONDS}")
     lines += [
         "[features]",

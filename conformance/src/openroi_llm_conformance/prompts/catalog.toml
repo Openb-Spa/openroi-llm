@@ -257,3 +257,11 @@ messages = [
     { role = "system", content = "You are a test fixture for a conformance suite. Answer in one word." },
     { role = "user", content = "Reply with the word received. Reference: conformance-canary-quartz-lantern-zebra." },
 ]
+
+[prompts.chat-canary-per-run]
+kind = "chat"
+description = "Per-run canary (ERR-5). The suite replaces the placeholder {run_canary} in the user message with a token drawn at random for each run, which must never appear in a gateway's logs or records. The placeholder itself is never sent. No recording uses this prompt: the fake provider answers it with the recording its model selects."
+messages = [
+    { role = "system", content = "You are a test fixture for a conformance suite. Answer in one word." },
+    { role = "user", content = "Reply with the word received. Reference: {run_canary}." },
+]

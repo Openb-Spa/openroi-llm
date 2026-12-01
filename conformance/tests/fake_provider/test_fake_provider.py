@@ -20,12 +20,15 @@ from openroi_llm_conformance.fake_provider import (
     PaceStream,
     RecordedError,
     Route,
+    Stall,
+    SyntheticError,
     TableError,
     corpus_table,
     load_route,
     response_marker,
 )
-from openroi_llm_conformance.recordings.format import Recording
+from openroi_llm_conformance.fake_provider import server as server_module
+from openroi_llm_conformance.recordings.format import Recording, parse_recording
 
 CORPUS = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "recorded"
 PROVIDER = "openrouter"
@@ -861,4 +864,105 @@ def test_a_client_that_leaves_a_paced_stream_does_not_break_the_provider(
     ) as response:
         next(response.iter_raw())
 
+    assert _chat(client, provider, "chat-basic").status_code == 200
+
+
+# Faults added with the declared-failure cases.
+
+
+def test_a_synthetic_error_has_its_status_in_a_recorded_envelope(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    template = _recorded("error-400")
+    provider.inject(SyntheticError(403, ERROR_400, "Synthetic: forbidden."), times=1)
+
+    answer = _chat(client, provider, "chat-basic")
+    after = _chat(client, provider, "chat-basic")
+
+    assert answer.status_code == 403
+    assert answer.headers["content-type"] == template.response.headers["content-type"]
+    assert MARKER_HEADER not in answer.headers
+    expected = thaw(template.response.body)
+    assert isinstance(expected, dict)
+    error = expected["error"]
+    assert isinstance(error, dict)
+    error["message"] = "Synthetic: forbidden."
+    error["code"] = 403
+    assert answer.json() == expected
+    assert after.status_code == 200
+    assert [record.outcome for record in provider.requests] == ["synthetic-error", "replayed"]
+    assert provider.requests[0].fault == "synthetic-error:403"
+    assert provider.requests[0].status == 403
+    # The recording itself is left as it was.
+    assert _recorded("error-400").response.body == template.response.body
+
+
+def test_a_synthetic_error_takes_a_code_word_only_where_the_template_has_one() -> None:
+    source = load_route(CORPUS, ERROR_400)
+    path = next((CORPUS / PROVIDER / CHAT_MODEL).glob("error-400.*.json"))
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["response"]["body"]["error"]["code"] = "invalid_request"
+    worded = parse_recording(document, source="worded")
+    policy = SyntheticError(400, ERROR_400, "Refused.", "content_policy_violation")
+
+    numeric = json.loads(server_module._synthetic(policy, source).body or b"")
+    word = json.loads(server_module._synthetic(policy, worded).body or b"")
+    kept = json.loads(
+        server_module._synthetic(SyntheticError(400, ERROR_400, "Refused."), worded).body or b""
+    )
+
+    assert (numeric["error"]["code"], numeric["error"]["message"]) == (400, "Refused.")
+    assert word["error"]["code"] == "content_policy_violation"
+    assert kept["error"]["code"] == "invalid_request"
+
+
+def test_a_synthetic_error_without_an_error_object_gets_a_plain_one() -> None:
+    source = load_route(CORPUS, TABLE["chat-basic"])
+
+    plan = server_module._synthetic(SyntheticError(500, ERROR_400, "Broken."), source)
+
+    assert json.loads(plan.body or b"") == {"error": {"message": "Broken.", "code": 500}}
+    assert plan.status == 500
+
+
+def test_synthetic_errors_and_stalls_are_checked() -> None:
+    with pytest.raises(ValueError, match="status"):
+        SyntheticError(200, ERROR_400, "x")
+    with pytest.raises(ValueError, match="message"):
+        SyntheticError(500, ERROR_400, " ")
+    with pytest.raises(ValueError, match="seconds"):
+        Stall(0)
+
+
+def test_a_stall_sends_the_headers_and_then_nothing(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    provider.inject(Stall(0.3), times=1)
+
+    with (
+        httpx.Client(trust_env=False, timeout=0.1) as impatient,
+        impatient.stream(
+            "POST",
+            provider.url + CHAT,
+            json={"model": "chat-stream-usage", "stream": True},
+            headers=_auth(TENANT_A),
+        ) as response,
+    ):
+        assert response.status_code == 200
+        with pytest.raises(httpx.ReadTimeout):
+            response.read()
+    after = _chat(client, provider, "chat-basic")
+
+    assert after.status_code == 200
+    assert provider.requests[0].outcome == "stalled"
+    assert provider.requests[0].fault == "stall:0.3"
+
+
+def test_a_stall_drops_the_connection_when_it_ends(
+    client: httpx.Client, provider: FakeProvider
+) -> None:
+    provider.inject(Stall(0.1), times=1)
+
+    with pytest.raises(httpx.RemoteProtocolError):
+        _chat(client, provider, "chat-basic")
     assert _chat(client, provider, "chat-basic").status_code == 200

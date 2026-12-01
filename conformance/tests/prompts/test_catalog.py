@@ -44,6 +44,7 @@ def test_the_catalog_loads() -> None:
         "chat-cache-prefix",
         "embeddings-basic",
         "chat-canary",
+        "chat-canary-per-run",
     }
     assert catalog.get("chat-basic") is catalog.prompts["chat-basic"]
     assert catalog.get("missing") is None
@@ -109,6 +110,17 @@ def test_the_canary_prompt_carries_its_canary() -> None:
 
     assert "conformance-canary-quartz-lantern-zebra" in content
     assert "conformance-canary-quartz-lantern-zebra" in prompt.description
+
+
+def test_the_per_run_canary_prompt_holds_its_placeholder_once() -> None:
+    prompt = load_catalog().prompts["chat-canary-per-run"]
+    assert prompt.messages is not None
+    text = json.dumps(prompt.request_fields())
+
+    assert text.count("{run_canary}") == 1
+    content = prompt.messages[-1]["content"]
+    assert isinstance(content, str)
+    assert "{run_canary}" in content
 
 
 def test_no_prompt_looks_like_it_holds_a_key() -> None:

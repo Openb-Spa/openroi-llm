@@ -186,3 +186,18 @@ class RecordSource:
         except UnicodeDecodeError:
             raise ObservationError(str(self.path), 1, "the file is not UTF-8 text") from None
         return parse_records(text, source=str(self.path))
+
+    def lines_with(self, needle: str) -> list[int]:
+        """The numbers of the lines that hold ``needle``, a line still being written included.
+
+        The file is searched as text, whatever its lines hold; nothing of a line
+        is returned but its number.
+        """
+        if not needle:
+            raise ValueError("the string to look for must not be empty")
+        try:
+            text = self.path.read_bytes().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return []
+        lines = text.splitlines()
+        return [number for number, line in enumerate(lines, start=1) if needle in line]

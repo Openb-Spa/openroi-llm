@@ -36,6 +36,7 @@ from openroi_llm_conformance.profile import ModelMapping, Profile, Tenant
 from openroi_llm_conformance.prompts.catalog import Catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
 from openroi_llm_conformance.recordings.format import Recording
+from openroi_llm_conformance.target_logs import LogSource
 
 CATALOG_VERSION = 1
 
@@ -118,6 +119,9 @@ class Shared:
     corpus: Mapping[str, Route]
     recordings: Path
     records: RecordSource | None
+    logs: LogSource | None = None
+    canary: str = ""
+    """A token drawn at random for the run, for ERR-5. Never written to the report."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +133,8 @@ class StreamResult:
     is the type of the transport error that cut the stream, if one did.
     ``stopped_early`` is true when the suite itself closed the connection.
     ``first_event_at`` is when the first event reached the client, if one did.
+    ``timed_out`` is true when the suite stopped waiting: the transport error
+    was the suite's own timeout, not the target's doing.
     """
 
     status: int
@@ -138,6 +144,7 @@ class StreamResult:
     transport_error: str | None
     stopped_early: bool
     first_event_at: datetime | None = None
+    timed_out: bool = False
 
     def json_events(self) -> list[dict[str, JSON]]:
         """The events that are JSON objects, parsed."""
@@ -243,6 +250,10 @@ class Context:
 
     # Calls.
 
+    def _timeout(self, seconds: float | None) -> httpx.Timeout:
+        """A timeout for one call, or the client's own."""
+        return self.shared.client.timeout if seconds is None else httpx.Timeout(seconds)
+
     def _request(
         self,
         tenant: Tenant,
@@ -271,14 +282,19 @@ class Context:
         *,
         extra: Mapping[str, JSON] | None = None,
         credential: str | None = None,
+        timeout: float | None = None,
     ) -> httpx.Response:
         """Send the request of a recorded case to the target, as ``tenant``.
 
         The body is the catalog's prompt with the case's fixed parameters, as
-        it was recorded. The status of the answer is kept as evidence.
+        it was recorded. The status of the answer is kept as evidence. With
+        ``timeout``, the suite waits that long instead of the profile's
+        ``request_seconds``.
         """
         method, url, body, headers, _ = self._request(tenant, case_id, extra, credential)
-        response = self.shared.client.request(method, url, json=body, headers=headers)
+        response = self.shared.client.request(
+            method, url, json=body, headers=headers, timeout=self._timeout(timeout)
+        )
         self.statuses.append(response.status_code)
         return response
 
@@ -289,21 +305,28 @@ class Context:
         *,
         extra: Mapping[str, JSON] | None = None,
         stop_after_events: int | None = None,
+        timeout: float | None = None,
     ) -> StreamResult:
         """Make a streaming call and read it event by event.
 
         With ``stop_after_events``, the suite closes the connection once it has
-        that many events: a client that disconnects mid-stream.
+        that many events: a client that disconnects mid-stream. With
+        ``timeout``, the suite also stops reading once that much time has passed
+        in all, even while data still arrives, and marks the result timed out.
         """
         method, url, body, headers, request_id = self._request(tenant, case_id, extra, None)
         events: list[str] = []
         status = 0
         transport_error: str | None = None
         stopped_early = False
+        timed_out = False
         first_event_at: datetime | None = None
         buffer = ""
+        deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            with self.shared.client.stream(method, url, json=body, headers=headers) as response:
+            with self.shared.client.stream(
+                method, url, json=body, headers=headers, timeout=self._timeout(timeout)
+            ) as response:
                 status = response.status_code
                 self.statuses.append(status)
                 for text in response.iter_text():
@@ -321,8 +344,12 @@ class Context:
                     if stop_after_events is not None and len(events) >= stop_after_events:
                         stopped_early = True
                         break
+                    if deadline is not None and time.monotonic() >= deadline:
+                        stopped_early = timed_out = True
+                        break
         except httpx.TransportError as error:
             transport_error = type(error).__name__
+            timed_out = isinstance(error, httpx.TimeoutException)
         return StreamResult(
             status=status,
             request_id=request_id,
@@ -331,6 +358,7 @@ class Context:
             transport_error=transport_error,
             stopped_early=stopped_early,
             first_event_at=first_event_at,
+            timed_out=timed_out,
         )
 
     # What the fake provider saw.

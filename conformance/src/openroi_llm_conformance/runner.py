@@ -16,6 +16,7 @@ A run ends in one of three ways, which are also its exit codes:
 
 import contextlib
 import io
+import secrets
 import sys
 from collections.abc import Callable, Generator, Iterator, Sequence
 from datetime import UTC, datetime
@@ -50,6 +51,7 @@ from openroi_llm_conformance.report import (
     SetupError,
     record_evidence,
 )
+from openroi_llm_conformance.target_logs import LogSource
 
 # The recorded case the preflight uses. Every profile must map a model to it.
 PREFLIGHT_CASE = "chat-basic"
@@ -269,6 +271,20 @@ def _record_source(profile: Profile, profile_path: Path) -> RecordSource | None:
     return source
 
 
+def _log_source(profile: Profile, profile_path: Path) -> LogSource | None:
+    """The target's log files. A relative path is taken from the profile's own directory."""
+    if profile.log_source is None:
+        return None
+    return LogSource(
+        tuple(profile_path.parent / location for location in profile.log_source.locations)
+    )
+
+
+def _canary() -> str:
+    """A token drawn at random for one run, for ERR-5. It is never written to the report."""
+    return "conformance-run-canary-" + secrets.token_hex(8)
+
+
 def _run_cases(collector: _Collector, modules: Sequence[Path]) -> None:
     captured = io.StringIO()
     arguments = [
@@ -380,6 +396,8 @@ def run_suite(
                 corpus=corpus,
                 recordings=recordings,
                 records=records,
+                logs=_log_source(profile, profile_path),
+                canary=_canary(),
             )
             collector = _Collector(shared, only_cases)
             try:
