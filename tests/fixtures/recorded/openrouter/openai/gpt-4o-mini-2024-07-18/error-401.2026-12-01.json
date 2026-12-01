@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "error-401",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "chat-basic",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "Which is heavier: a crate of forty glass marbles or one glass marble?"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "message": "Invalid API key: this is not an OpenRouter API key. OpenRouter keys start with \"sk-or-\". If you use an OpenAI or Anthropic SDK, check that it is not picking up OPENAI_API_KEY or ANTHROPIC_API_KEY instead of your OpenRouter key",
+        "code": 401
+      }
+    }
+  }
+}

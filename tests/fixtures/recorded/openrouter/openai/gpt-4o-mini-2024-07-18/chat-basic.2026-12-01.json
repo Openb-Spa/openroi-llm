@@ -1,0 +1,85 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "chat-basic",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "chat-basic",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "Which is heavier: a crate of forty glass marbles or one glass marble?"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "gen-1796087052-tDItKWd1StbIp7o93j9K",
+      "object": "chat.completion",
+      "created": 1796087052,
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "provider": "OpenAI",
+      "system_fingerprint": "fp_15014e7912",
+      "service_tier": "default",
+      "choices": [
+        {
+          "index": 0,
+          "logprobs": null,
+          "finish_reason": "stop",
+          "native_finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Crate.",
+            "refusal": null,
+            "reasoning": null
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 43,
+        "completion_tokens": 3,
+        "total_tokens": 46,
+        "cost": 8.25e-06,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "cache_write_tokens": 0,
+          "audio_tokens": 0,
+          "video_tokens": 0
+        },
+        "cost_details": {
+          "upstream_inference_cost": 8.25e-06,
+          "upstream_inference_prompt_cost": 6.45e-06,
+          "upstream_inference_completions_cost": 1.8e-06
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 0,
+          "audio_tokens": 0
+        }
+      }
+    }
+  }
+}

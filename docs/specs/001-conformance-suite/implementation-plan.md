@@ -55,15 +55,15 @@ Each step is one coupled commit (PAD §5), on branch `feat/001-conformance-suite
 
 ### 5. First recorded corpus (OpenAI format)
 
-- Files: `tests/fixtures/recorded/openai/<model>/<case>.<date>.json`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400 errors. Hand-written `synthetic_fault` files for 429, 503, broken stream and timeout (think §4.3).
+- Files: `tests/fixtures/recorded/<provider>/<model>/<case>.<date>.json`. The first corpus is recorded through OpenRouter with OpenAI models, so it sits under `openrouter/openai/<model>/`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400 errors. Hand-written `synthetic_fault` files for 429 and 503, shaped after the real recorded errors (think §4.3). A broken stream and a timeout are not recordings: the fake provider produces them (step 6).
 - Test: the checker passes over all of them.
 - Human step: an Openb maintainer reviews every file in the PR (§2, Wire recordings). Depends on Q-2 and Q-8.
 - Risk covered: R3.
 
 ### 6. Fake provider
 
-- Files: `conformance/src/<package>/fake_provider/` (replay by upstream model name, per-credential fault injection, request log, attacker endpoint), `conformance/tests/fake_provider/`.
-- Test: replays the events of a streaming recording byte for byte, and the body of a non-streaming recording as equivalent JSON; logs credential and attempt count per call; returns the configured fault for one credential and not for another; the attacker endpoint fails the run when contacted.
+- Files: `conformance/src/<package>/fake_provider/` (replay by upstream model name, per-credential fault injection, transport faults, request log, attacker endpoint), `conformance/tests/fake_provider/`.
+- Test: replays the events of a streaming recording byte for byte, and the body of a non-streaming recording as equivalent JSON; logs credential and attempt count per call; returns the configured fault for one credential and not for another; breaks a stream by cutting a streaming recording after a set number of events; times out by delaying its answer; the attacker endpoint fails the run when contacted.
 - Risk covered: R5 (deterministic replay).
 
 ### 7. Target profile, runner, report and toy gateways

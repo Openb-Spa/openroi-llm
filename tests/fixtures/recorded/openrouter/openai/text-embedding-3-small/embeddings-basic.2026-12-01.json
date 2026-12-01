@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/text-embedding-3-small",
+    "recorded_at": "2026-12-01",
+    "case": "embeddings-basic",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "embeddings-basic",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/embeddings",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/text-embedding-3-small",
+      "input": "An imaginary lighthouse keeper sorts paper lanterns by colour.",
+      "encoding_format": "float",
+      "dimensions": 8
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "object": "embedding",
+          "embedding": [
+            0.1539306640625,
+            -0.32763671875,
+            0.1962890625,
+            -0.360595703125,
+            0.7421875,
+            -0.382568359375,
+            -0.00847625732421875,
+            0.055999755859375
+          ],
+          "index": 0
+        }
+      ],
+      "model": "text-embedding-3-small",
+      "usage": {
+        "prompt_tokens": 12,
+        "total_tokens": 12,
+        "cost": 2.4e-07,
+        "is_byok": false,
+        "cost_details": {
+          "upstream_inference_cost": 2.4e-07,
+          "upstream_inference_prompt_cost": 2.4e-07,
+          "upstream_inference_completions_cost": 0
+        }
+      },
+      "provider": "OpenAI",
+      "id": "gen-emb-1796087074-dam6UUhomhgDx9A0aCeo"
+    }
+  }
+}

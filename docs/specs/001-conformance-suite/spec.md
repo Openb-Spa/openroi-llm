@@ -26,9 +26,9 @@ All five contracts carry a version number (Constitution §2, versioned contracts
 
 ### Wire recording, format 1
 
-One JSON file per recording, at `tests/fixtures/recorded/<provider>/<upstream_model>/<case>.<recorded_at>.json`, where `<recorded_at>` is the date in the file's metadata, written `YYYY-MM-DD`. Several dated recordings of the same case coexist; a consumer uses the newest one unless it asks for another. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
+One JSON file per recording, at `tests/fixtures/recorded/<provider>/<upstream_model>/<case>.<recorded_at>.json`, where `<recorded_at>` is the date in the file's metadata, written `YYYY-MM-DD`. Several dated recordings of the same case coexist; a consumer uses the newest one unless it asks for another. Recordings are per provider: `provider` names the service that was really called, and a corpus recorded through a relay sits beside, not in place of, one recorded from the provider itself. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
 
-- `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and, with `recorded_at`, they make up the file's path.
+- `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent an error response that cannot be provoked on demand). A `synthetic_fault` file has `recorder_version` set to `hand-written`, and no other file does. `provider` and `case` use only letters, digits, `.`, `_` and `-`. `upstream_model` is the model name exactly as it is sent to the provider: one or more such names joined by `/`, as in `vendor/model`. With `recorded_at`, they make up the file's path; a model name with a `/` spans two directories.
 - `request`: `method` (`GET` or `POST`), `path`, `headers` and `body`. `body` is the JSON value that was sent, or `null` for a request without one.
 - `response`: `status`, `headers`, and exactly one of `body` or `events`. `body` is the JSON value received. `events` is the ordered list of streaming events, each one a string with the raw text of one server-sent event, terminator included, so that joining the strings gives the stream exactly as received.
 - `headers` is an object from header name to value. Names are lowercase. The request allowlist is `accept` and `content-type`; the response allowlist is `content-type` and `retry-after`. Authentication headers are never recorded.
@@ -81,12 +81,16 @@ The cases the recorder can make, each with its endpoint, its prompt and its fixe
 | `chat-stream` | `POST /v1/chat/completions`, streaming | `chat-stream` | |
 | `chat-stream-tool-call` | `POST /v1/chat/completions`, streaming, `include_usage: true`, `tool_choice: required` | `chat-tool-call` | |
 | `chat-cached-prompt` | `POST /v1/chat/completions` | `chat-cache-prefix` | Sent twice. The first response is discarded; the second is recorded only if it reports cached tokens |
-| `embeddings-basic` | `POST /v1/embeddings`, `encoding_format: float` | `embeddings-basic` | |
+| `embeddings-basic` | `POST /v1/embeddings`, `encoding_format: float`, `dimensions: 8` | `embeddings-basic` | |
 | `models-list` | `GET /v1/models` | `none` | |
 | `error-401` | `POST /v1/chat/completions` | `chat-basic` | Sent with a synthetic key |
-| `error-400` | `POST /v1/chat/completions`, `max_tokens: -1` | `chat-basic` | |
+| `error-400` | `POST /v1/chat/completions`, `temperature: 9` | `chat-basic` | |
 
 A case is refused if the provider answers with another status, or with a stream where a single body is expected, or the reverse.
+
+Two more cases exist only as hand-written `synthetic_fault` recordings, which the recorder does not make: `error-429` (with a `retry-after` header) and `error-503`. Their request is the one of `chat-basic`, and their body follows the error envelope of the provider's real recorded errors.
+
+The first corpus is recorded through OpenRouter with OpenAI models, under the provider name `openrouter`. It shows that service's wire, which differs in details from OpenAI's own. A corpus recorded directly from OpenAI can be added beside it under `openai`.
 
 ## Case catalog, version 1
 
@@ -132,7 +136,8 @@ A case is refused if the provider answers with another status, or with a stream 
 - **Request reaches the attacker endpoint:** the run fails, regardless of the case being run.
 - **Fake provider receives a model with no recording:** it returns an error that the report attributes to the profile, not to the target.
 - **Timing cases (cooldowns, timeouts):** time windows come from the profile; the fake provider is deterministic.
-- **Faults that cannot be provoked on demand** (429, 503, broken stream, timeout): served from `synthetic_fault` recordings.
+- **Error responses that cannot be provoked on demand** (429, 503): served from `synthetic_fault` recordings, written by hand after the envelope of a real recorded error.
+- **Transport faults** (a stream broken mid-way, a timeout): these are not recordings. The fake provider produces them: it cuts a real streaming recording after a set number of events, or delays its answer.
 
 ## Acceptance criteria
 
@@ -140,7 +145,7 @@ A case is refused if the provider answers with another status, or with a stream 
 - [x] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
 - [x] The no-engine-import test exists and passes
 - [x] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
-- [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429, 503, broken stream and timeout
+- [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429 and 503
 - [ ] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
 - [ ] The report follows version 1 and carries no prompt text for passing cases

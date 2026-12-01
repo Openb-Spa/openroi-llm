@@ -1,0 +1,79 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "chat-stream-tool-call",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "chat-tool-call",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Use the tool to answer. Do not guess."
+        },
+        {
+          "role": "user",
+          "content": "How many crates are on shelf 12 of the imaginary warehouse?"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_shelf_count",
+            "description": "Return the number of crates on one shelf of the imaginary warehouse.",
+            "parameters": {
+              "type": "object",
+              "required": [
+                "shelf"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "shelf": {
+                  "type": "integer",
+                  "description": "The shelf number, from 1 to 180."
+                }
+              }
+            }
+          }
+        }
+      ],
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      },
+      "tool_choice": "required"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/event-stream"
+    },
+    "events": [
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_oK54NFfXmgHsDz6Syyr3dOCP\",\"type\":\"function\",\"function\":{\"name\":\"get_shelf_count\",\"arguments\":\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"s\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"helf\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\":\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"12\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"}]}\n\n",
+      "data: {\"id\":\"gen-1796087071-4whmL8RujNEwltYPRSGh\",\"object\":\"chat.completion.chunk\",\"created\":1796087071,\"model\":\"openai/gpt-4o-mini-2024-07-18\",\"provider\":\"OpenAI\",\"system_fingerprint\":\"fp_4bcd97ebca\",\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"tool_calls\",\"native_finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":17,\"total_tokens\":116,\"cost\":0.00002505,\"is_byok\":false,\"prompt_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":0,\"audio_tokens\":0,\"video_tokens\":0},\"cost_details\":{\"upstream_inference_cost\":0.00002505,\"upstream_inference_prompt_cost\":0.00001485,\"upstream_inference_completions_cost\":0.0000102},\"completion_tokens_details\":{\"reasoning_tokens\":0,\"image_tokens\":0,\"audio_tokens\":0}}}\n\n",
+      "data: [DONE]\n\n"
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "error-400",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "chat-basic",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "Which is heavier: a crate of forty glass marbles or one glass marble?"
+        }
+      ],
+      "temperature": 9
+    }
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": {
+        "message": "Expected temperature to be at most 2, received 9",
+        "code": 400,
+        "metadata": {
+          "provider_name": null
+        }
+      }
+    }
+  }
+}
