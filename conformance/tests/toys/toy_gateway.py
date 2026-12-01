@@ -118,6 +118,9 @@ class _State:
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    # The default backlog of 5 is too short for ISO-1, which opens thirty connections
+    # at once: on some systems the ones that do not fit are reset.
+    request_queue_size = 128
 
     def __init__(self, config: ToyConfig) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)

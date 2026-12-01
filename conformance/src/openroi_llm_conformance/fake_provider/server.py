@@ -110,6 +110,10 @@ def _replay(
 
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
+    # The standard library's default backlog is 5. The isolation cases open dozens of
+    # connections at the same instant; with a backlog that short, some systems drop or
+    # reset the ones that do not fit, and the gateway sees a provider that fails at random.
+    request_queue_size = 128
 
     def __init__(self, provider: "FakeProvider") -> None:
         super().__init__((provider.host, provider.requested_port), _Handler)

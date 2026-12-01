@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -790,3 +791,22 @@ def test_marking_leaves_streams_errors_and_bodies_without_an_id_alone(
 
     assert stream.content == "".join(events).encode()
     assert error.json() == thaw(_recorded("error-400").response.body)
+
+
+def test_many_connections_opened_at_the_same_instant_are_all_answered(
+    provider: FakeProvider,
+) -> None:
+    """Far more connections at once than the standard library's default backlog of 5."""
+    connections = 100
+    start = threading.Barrier(connections)
+
+    def call(number: int) -> int:
+        with httpx.Client(trust_env=False, timeout=10.0) as http:
+            start.wait(timeout=10)
+            return _chat(http, provider, "chat-basic", seed=number).status_code
+
+    with ThreadPoolExecutor(max_workers=connections) as pool:
+        statuses = list(pool.map(call, range(connections)))
+
+    assert statuses == [200] * connections
+    assert sorted(record.seed or 0 for record in provider.requests) == list(range(connections))
