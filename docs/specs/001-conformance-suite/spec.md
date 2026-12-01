@@ -82,11 +82,13 @@ The cases the recorder can make, each with its endpoint, its prompt and its fixe
 | `chat-stream-tool-call` | `POST /v1/chat/completions`, streaming, `include_usage: true`, `tool_choice: required` | `chat-tool-call` | |
 | `chat-cached-prompt` | `POST /v1/chat/completions` | `chat-cache-prefix` | Sent twice. The first response is discarded; the second is recorded only if it reports cached tokens |
 | `embeddings-basic` | `POST /v1/embeddings`, `encoding_format: float`, `dimensions: 8` | `embeddings-basic` | |
-| `models-list` | `GET /v1/models` | `none` | |
+| `models-list` | `GET /v1/models` | `none` | Not part of the v1 corpus |
 | `error-401` | `POST /v1/chat/completions` | `chat-basic` | Sent with a synthetic key |
 | `error-400` | `POST /v1/chat/completions`, `temperature: 9` | `chat-basic` | |
 
 A case is refused if the provider answers with another status, or with a stream where a single body is expected, or the reverse.
+
+The `models-list` case exists in the recorder but is not part of the v1 corpus: its response is large, depends on the account, and no case of the catalog uses it.
 
 Two more cases exist only as hand-written `synthetic_fault` recordings, which the recorder does not make: `error-429` (with a `retry-after` header) and `error-503`. Their request is the one of `chat-basic`, and their body follows the error envelope of the provider's real recorded errors.
 
@@ -145,7 +147,7 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 - [x] The package installs from `conformance/`, and passes `ruff` and `mypy --strict`
 - [x] The no-engine-import test exists and passes
 - [x] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
-- [ ] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400; `synthetic_fault` files for 429 and 503
+- [x] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, 401 and 400; `synthetic_fault` files for 429 and 503
 - [ ] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
 - [ ] The report follows version 1 and carries no prompt text for passing cases
@@ -161,4 +163,5 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 - Profiles for third-party gateways, and publishing any result against them.
 - Publishing the package to an index (§1.19).
 - ERR-6 (reserved for the extension-point spec).
+- A recording of the model list. The `models-list` case exists in the recorder but is not part of the v1 corpus: its response is large, depends on the account, and no case of the catalog uses it.
 - A latency or overhead benchmark (P-8) and cost reconciliation (P-12).

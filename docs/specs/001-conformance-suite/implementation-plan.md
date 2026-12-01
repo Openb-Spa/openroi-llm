@@ -55,7 +55,7 @@ Each step is one coupled commit (PAD §5), on branch `feat/001-conformance-suite
 
 ### 5. First recorded corpus (OpenAI format)
 
-- Files: `tests/fixtures/recorded/<provider>/<model>/<case>.<date>.json`. The first corpus is recorded through OpenRouter with OpenAI models, so it sits under `openrouter/openai/<model>/`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400 errors. Hand-written `synthetic_fault` files for 429 and 503, shaped after the real recorded errors (think §4.3). A broken stream and a timeout are not recordings: the fake provider produces them (step 6).
+- Files: `tests/fixtures/recorded/<provider>/<model>/<case>.<date>.json`. The first corpus is recorded through OpenRouter with OpenAI models, so it sits under `openrouter/openai/<model>/`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, 401 and 400 errors. The `models-list` case exists in the recorder but is not part of the v1 corpus: its response is large, depends on the account, and no case of the catalog uses it. Hand-written `synthetic_fault` files for 429 and 503, shaped after the real recorded errors (think §4.3). A broken stream and a timeout are not recordings: the fake provider produces them (step 6).
 - Test: the checker passes over all of them.
 - Human step: an Openb maintainer reviews every file in the PR (§2, Wire recordings). Depends on Q-2 and Q-8.
 - Risk covered: R3.

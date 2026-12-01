@@ -79,3 +79,8 @@ def test_the_cached_prompt_recording_reports_cache_reads() -> None:
 
     assert isinstance(cached, int)
     assert cached > 0
+
+
+def test_the_model_list_is_not_part_of_the_corpus() -> None:
+    assert newest_recording(CORPUS, PROVIDER, CHAT_MODEL, "models-list") is None
+    assert not list(CORPUS.rglob("models-list.*"))

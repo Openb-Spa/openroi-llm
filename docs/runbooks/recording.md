@@ -66,8 +66,7 @@ Notes on particular cases:
 
 - `chat-cached-prompt` sends the same request twice. The first response is discarded and never written. The second is recorded only if it reports cached tokens; otherwise nothing is written, and the case is run again.
 - `error-401` does not use your key. It sends the suite's synthetic key, because a provider repeats part of a rejected key in its error.
-- `models-list` has no model in its request, but its file still goes in a model directory. Pass the same `--model` as for the rest of the corpus you are recording, so that all the cases of one corpus sit in one directory.
-- `models-list` returns the account's model list. If the account owns models, their owner ids are account identifiers and the recorder refuses the result. Record this case with an account that owns none.
+- `models-list` is not part of the v1 corpus and is not recorded for it: its response is large, depends on the account, and no case of the catalog uses it. The recorder can still make it. If it is ever recorded, its file goes in the model directory of the rest of that corpus, and an account that owns models is refused, because their owner ids are account identifiers.
 
 ## When the recorder refuses
 
