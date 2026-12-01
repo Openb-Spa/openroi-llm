@@ -12,6 +12,6 @@ An agent does NOT execute a spec whose status is not **Approved**. It may do Thi
 
 | # | Spec | Status |
 |---|---|---|
-| 001 | [Conformance suite and wire recordings](001-conformance-suite/spec.md) | Approved |
+| 001 | [Conformance suite and wire recordings](001-conformance-suite/spec.md) | Closed |
 
 The first one is the conformance suite and wire recordings (Architecture, ADR-006).

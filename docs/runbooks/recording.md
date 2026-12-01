@@ -58,6 +58,7 @@ What the recorder does on its own:
 
 - It builds the request only from the case table and the prompt catalog. There is no option that takes prompt text.
 - It sends the key in one header and writes it nowhere. Headers outside the allowlists are not part of a recording and are left out.
+- It identifies itself with a neutral user agent, `conformance-recorder`, that names no person, account or machine.
 - It runs the recording checker on the result and writes nothing if the checker has a finding. It prints the rule and the place, never the value.
 - It never overwrites a file.
 - It makes one attempt, with a timeout, and does not retry.
