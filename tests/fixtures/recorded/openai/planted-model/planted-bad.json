@@ -1,0 +1,59 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openai",
+    "upstream_model": "planted-model",
+    "recorded_at": "2026-12-01",
+    "case": "planted-bad",
+    "recorder_version": "0.1.0",
+    "prompt_id": "not-in-the-catalog",
+    "synthetic_fault": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "content-type": "application/json",
+      "cookie": "harmless"
+    },
+    "body": {
+      "model": "planted-model",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "Which is heavier: a crate of forty glass marbles or one glass marble?"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "chatcmpl-planted",
+      "object": "chat.completion",
+      "model": "planted-model",
+      "choices": [
+        {
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": "Crate."
+          },
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 38,
+        "completion_tokens": 2,
+        "total_tokens": 40
+      }
+    }
+  }
+}
