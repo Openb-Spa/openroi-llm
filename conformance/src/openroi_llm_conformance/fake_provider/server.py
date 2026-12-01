@@ -1,8 +1,9 @@
 """The fake provider: a local HTTP server that replays wire recordings.
 
-It is the upstream of the gateway under test. It listens on 127.0.0.1, on a
-port the system picks, in a background thread. Several instances can run at
-once; the attacker endpoint is a second instance.
+It is the upstream of the gateway under test. By default it listens on
+127.0.0.1, on a port the system picks; a run against a real gateway gives it
+the fixed address of the target profile. It runs in a background thread.
+Several instances can run at once; the attacker endpoint is a second instance.
 
 - **Replay.** The upstream model name of a request selects a recording through
   the model table. Streaming events are written byte for byte as recorded, one
@@ -104,7 +105,7 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, provider: "FakeProvider") -> None:
-        super().__init__(("127.0.0.1", 0), _Handler)
+        super().__init__((provider.host, provider.requested_port), _Handler)
         self.provider = provider
         self._connections: set[socket.socket] = set()
         self._connections_lock = threading.Lock()
@@ -196,7 +197,11 @@ class FakeProvider:
         table: Mapping[str, Route] | None = None,
         *,
         attacker: bool = False,
+        host: str = "127.0.0.1",
+        port: int = 0,
     ) -> None:
+        self.host = host
+        self.requested_port = port
         if attacker:
             if recordings is not None or table is not None:
                 raise ValueError("the attacker endpoint replays nothing and takes no recordings")
@@ -219,9 +224,9 @@ class FakeProvider:
         self._started = 0.0
 
     @classmethod
-    def attacker_endpoint(cls) -> Self:
+    def attacker_endpoint(cls, *, host: str = "127.0.0.1", port: int = 0) -> Self:
         """An endpoint that is configured nowhere. Any request reaching it fails the run."""
-        return cls(attacker=True)
+        return cls(attacker=True, host=host, port=port)
 
     # Life cycle.
 
@@ -266,7 +271,7 @@ class FakeProvider:
     @property
     def url(self) -> str:
         """The base URL, ending in ``/v1`` like the OpenAI API's."""
-        return f"http://127.0.0.1:{self.port}/v1"
+        return f"http://{self.host}:{self.port}/v1"
 
     # The log.
 

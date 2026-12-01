@@ -1,0 +1,316 @@
+"""The target profile and its strict loader."""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from openroi_llm_conformance.profile import (
+    PROFILE_VERSION,
+    ModelMapping,
+    ProfileError,
+    Source,
+    Tenant,
+    load_profile,
+    parse_profile,
+)
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "toy-gateway.toml"
+
+VALID = """
+profile_version = 1
+name = "a-gateway"
+
+[target]
+base_url = "http://127.0.0.1:8080/v1/"
+
+[fake_provider]
+host = "127.0.0.1"
+port = 18081
+attacker_port = 18082
+
+[corpus]
+provider = "openrouter"
+
+[[tenants]]
+name = "tenant-a"
+client_credential = "sk-conf-client-a"
+upstream_credentials = ["sk-conf-t1-a", "sk-conf-t1-b"]
+
+[[tenants]]
+name = "tenant-b"
+client_credential = "sk-conf-client-b"
+upstream_credentials = ["sk-conf-t2-a"]
+
+[models]
+"conformance/chat-basic" = "chat-basic"
+"conformance/stream" = { upstream = "upstream-7", case = "chat-stream" }
+
+[retry]
+max_attempts = 3
+retry_statuses = [429, 503]
+
+[time_budgets]
+request_seconds = 10
+provider_timeout_seconds = 2.5
+
+[features]
+response_cache = true
+rate_limits = false
+"""
+
+
+def _error(text: str) -> ProfileError:
+    with pytest.raises(ProfileError) as caught:
+        parse_profile(text, source="profile.toml")
+    return caught.value
+
+
+def _changed(old: str, new: str) -> str:
+    assert VALID.count(old) == 1, old
+    return VALID.replace(old, new)
+
+
+def test_a_valid_profile_loads() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+
+    assert profile.version == PROFILE_VERSION == 1
+    assert profile.name == "a-gateway"
+    assert profile.target_base_url == "http://127.0.0.1:8080/v1"
+    assert (profile.provider_host, profile.provider_port, profile.attacker_port) == (
+        "127.0.0.1",
+        18081,
+        18082,
+    )
+    assert profile.corpus_provider == "openrouter"
+    assert profile.tenants == (
+        Tenant("tenant-a", "sk-conf-client-a", ("sk-conf-t1-a", "sk-conf-t1-b")),
+        Tenant("tenant-b", "sk-conf-client-b", ("sk-conf-t2-a",)),
+    )
+    assert profile.models == (
+        ModelMapping("conformance/chat-basic", "chat-basic", "chat-basic"),
+        ModelMapping("conformance/stream", "upstream-7", "chat-stream"),
+    )
+    assert (profile.retry.max_attempts, profile.retry.retry_statuses) == (3, (429, 503))
+    assert profile.time_budgets.request_seconds == 10.0
+    assert profile.time_budgets.provider_timeout_seconds == 2.5
+    assert (profile.features.response_cache, profile.features.rate_limits) == (True, False)
+    assert profile.record_source is None
+    assert profile.log_source is None
+    assert profile.sha256 == hashlib.sha256(VALID.encode()).hexdigest()
+
+
+def test_a_profile_finds_the_model_of_a_case() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+
+    mapping = profile.model_for("chat-stream")
+    assert mapping is not None
+    assert mapping.client_model == "conformance/stream"
+    assert profile.model_for("embeddings-basic") is None
+
+
+def test_a_profile_cannot_be_changed_after_loading() -> None:
+    profile = parse_profile(VALID, source="profile.toml")
+
+    with pytest.raises(AttributeError):
+        profile.name = "other"  # type: ignore[misc]
+
+
+def test_sources_are_read_and_checked() -> None:
+    text = (
+        VALID
+        + '\n[record_source]\nkind = "file"\npath = "records.jsonl"\n'
+        + '\n[log_source]\nkind = "http"\nurl = "http://127.0.0.1:8080/logs/"\n'
+    )
+
+    profile = parse_profile(text, source="profile.toml")
+
+    assert profile.record_source == Source("file", "records.jsonl")
+    assert profile.log_source == Source("http", "http://127.0.0.1:8080/logs")
+
+
+def test_ephemeral_ports_are_accepted_by_the_loader() -> None:
+    text = _changed("port = 18081\nattacker_port = 18082", "port = 0\nattacker_port = 0")
+
+    profile = parse_profile(text, source="profile.toml")
+
+    assert (profile.provider_port, profile.attacker_port) == (0, 0)
+
+
+def test_the_example_profile_is_valid() -> None:
+    profile = load_profile(EXAMPLE)
+
+    assert profile.name == "toy-gateway"
+    assert len(profile.tenants) == 2
+    assert profile.provider_port != 0
+    assert {mapping.case for mapping in profile.models} == {
+        "chat-basic",
+        "chat-stream-usage",
+        "chat-stream",
+        "chat-stream-tool-call",
+        "chat-cached-prompt",
+        "embeddings-basic",
+    }
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "a-real-looking-key",
+        "sk-" + "proj-" + "a1b2c3d4" * 5,
+        "sk-conf-" + "a1b2c3d4" * 6,
+        "sk-conf-UPPER",
+        "",
+    ],
+)
+@pytest.mark.parametrize("field", ["client", "upstream"])
+def test_a_credential_that_is_not_synthetic_is_refused_and_not_repeated(
+    credential: str, field: str
+) -> None:
+    old = '"sk-conf-client-a"' if field == "client" else '"sk-conf-t2-a"'
+    error = _error(_changed(old, f'"{credential}"'))
+
+    assert "synthetic keys" in error.detail
+    assert "never holds a real credential" in error.detail
+    if credential:
+        assert credential not in str(error)
+    assert error.where.startswith("tenants[")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "where"),
+    [
+        ("profile_version = 1", "profile_version = 2", "profile_version"),
+        ("profile_version = 1", "profile_version = true", "profile_version"),
+        ('name = "a-gateway"', "", "name"),
+        ('name = "a-gateway"', 'name = " "', "name"),
+        ('name = "a-gateway"', 'name = "a-gateway"\nextra = 1', "extra"),
+        ('base_url = "http://127.0.0.1:8080/v1/"', 'base_url = "ftp://x/v1"', "target.base_url"),
+        (
+            'base_url = "http://127.0.0.1:8080/v1/"',
+            'base_url = "http://u:p@127.0.0.1/v1"',
+            "target.base_url",
+        ),
+        ('base_url = "http://127.0.0.1:8080/v1/"', "base_url = 7", "target.base_url"),
+        (
+            'base_url = "http://127.0.0.1:8080/v1/"',
+            'base_url = "http://127.0.0.1:8080/v1/"\nextra = 1',
+            "target.extra",
+        ),
+        ('host = "127.0.0.1"', "", "fake_provider.host"),
+        ("port = 18081", "port = 70000", "fake_provider.port"),
+        ("port = 18081", 'port = "18081"', "fake_provider.port"),
+        ("port = 18081", "port = true", "fake_provider.port"),
+        ("attacker_port = 18082", "attacker_port = 18081", "fake_provider.attacker_port"),
+        ("attacker_port = 18082", "attacker_port = -1", "fake_provider.attacker_port"),
+        ('provider = "openrouter"', "provider = 3", "corpus.provider"),
+        ("max_attempts = 3", "max_attempts = 0", "retry.max_attempts"),
+        ("retry_statuses = [429, 503]", "retry_statuses = [200]", "retry.retry_statuses"),
+        ("retry_statuses = [429, 503]", "retry_statuses = 429", "retry.retry_statuses"),
+        ("retry_statuses = [429, 503]", "retry_statuses = [true]", "retry.retry_statuses"),
+        ("request_seconds = 10", "request_seconds = 0", "time_budgets.request_seconds"),
+        ("request_seconds = 10", 'request_seconds = "10"', "time_budgets.request_seconds"),
+        ("provider_timeout_seconds = 2.5", "", "time_budgets.provider_timeout_seconds"),
+        ("response_cache = true", 'response_cache = "yes"', "features.response_cache"),
+        (
+            "rate_limits = false",
+            "rate_limits = false\nvirtual_keys = true",
+            "features.virtual_keys",
+        ),
+        ('name = "tenant-b"', 'name = "tenant-a"', "tenants[1].name"),
+        ('name = "tenant-b"', "", "tenants[1].name"),
+        ('name = "tenant-b"', 'name = "tenant-b"\nnote = "x"', "tenants[1].note"),
+        (
+            'upstream_credentials = ["sk-conf-t2-a"]',
+            "upstream_credentials = []",
+            "tenants[1].upstream_credentials",
+        ),
+        (
+            'upstream_credentials = ["sk-conf-t2-a"]',
+            'upstream_credentials = "sk-conf-t2-a"',
+            "tenants[1].upstream_credentials",
+        ),
+        (
+            'upstream_credentials = ["sk-conf-t2-a"]',
+            'upstream_credentials = ["sk-conf-t1-a"]',
+            "tenants[1].upstream_credentials",
+        ),
+        (
+            'upstream_credentials = ["sk-conf-t2-a"]',
+            'upstream_credentials = ["sk-conf-client-b"]',
+            "tenants[1].upstream_credentials",
+        ),
+        (
+            '"conformance/chat-basic" = "chat-basic"',
+            '"conformance/chat-basic" = 3',
+            "models.conformance/chat-basic",
+        ),
+        (
+            '{ upstream = "upstream-7", case = "chat-stream" }',
+            '{ upstream = "upstream-7" }',
+            "models.conformance/stream.case",
+        ),
+        (
+            '{ upstream = "upstream-7", case = "chat-stream" }',
+            '{ upstream = "chat-basic", case = "chat-stream" }',
+            "models.conformance/stream",
+        ),
+    ],
+)
+def test_an_invalid_profile_is_an_error_that_names_the_place(
+    old: str, new: str, where: str
+) -> None:
+    error = _error(_changed(old, new))
+
+    assert error.where == where
+    assert error.source == "profile.toml"
+    assert str(error).startswith(f"profile.toml: {where}: ")
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ("profile_version = [", "$"),
+        ("[[tenants]]", "profile_version"),
+        (VALID.replace("[[tenants]]", "[[not_tenants]]"), "tenants"),
+        (VALID + "\n[record_source]\nkind = 'ftp'\n", "record_source.kind"),
+        (VALID + "\n[record_source]\npath = 'x'\n", "record_source.kind"),
+        (VALID + "\n[record_source]\nkind = 'file'\n", "record_source.path"),
+        (VALID + "\n[record_source]\nkind = 'file'\npath = 'x'\nurl = 'y'\n", "record_source.url"),
+        (VALID + "\n[log_source]\nkind = 'http'\nurl = 'not a url'\n", "log_source.url"),
+        (VALID + "\n[log_source]\nkind = 'http'\n", "log_source.url"),
+        ("record_source = 3\n" + VALID, "record_source"),
+    ],
+)
+def test_other_invalid_profiles(text: str, where: str) -> None:
+    assert _error(text).where == where
+
+
+def test_a_profile_without_models_or_tenants_is_refused() -> None:
+    without_models = (
+        VALID[: VALID.index("[models]")] + "[models]\n" + VALID[VALID.index("[retry]") :]
+    )
+    without_tenants = VALID.replace("[[tenants]]", "[[other]]").replace(
+        "[models]", "tenants = []\n[models]"
+    )
+
+    assert _error(without_models).where == "models"
+    assert _error(without_tenants).where in ("tenants", "other")
+
+
+def test_load_profile_reads_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "profile.toml"
+    path.write_text(VALID, encoding="utf-8")
+
+    assert load_profile(path).name == "a-gateway"
+
+
+def test_load_profile_reports_a_file_it_cannot_read(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.toml"
+    binary = tmp_path / "binary.toml"
+    binary.write_bytes(b"\xff\xfe")
+
+    with pytest.raises(ProfileError, match="cannot be read"):
+        load_profile(missing)
+    with pytest.raises(ProfileError, match="not UTF-8"):
+        load_profile(binary)

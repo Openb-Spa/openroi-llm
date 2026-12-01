@@ -57,15 +57,44 @@ A server on `127.0.0.1`, on a port the system picks. Its base URL ends in `/v1`.
 
 ### Target profile, version 1
 
-TOML, read with `tomllib`. It contains at least: the target's base URL; two or more tenants, each with its client credential and its upstream credentials; the mapping from client model names to upstream model names; the declared retry policy; the declared time budgets; the optional features the target claims; and, optionally, how to read its records and its logs.
+TOML, read with `tomllib`. The loader is strict: an unknown key is an error. Every credential in a profile must be one of the suite's synthetic keys (`sk-conf-` followed by short lowercase words); the loader refuses anything else and does not repeat it, so a profile never holds a real secret. An example ships at `conformance/examples/toy-gateway.toml`.
+
+| Key | Meaning |
+|---|---|
+| `profile_version` | The integer 1 |
+| `name` | A name for the report |
+| `target.base_url` | The target's OpenAI-compatible base URL, ending in `/v1` |
+| `fake_provider.host`, `fake_provider.port`, `fake_provider.attacker_port` | Where the fake provider and the attacker endpoint listen. The ports are fixed: the operator configures the target's upstream to the fake provider's address before the run. Port 0 is accepted only for in-process use, as with the suite's toy gateways |
+| `corpus.provider` | The provider whose recordings are replayed |
+| `tenants` | One or more, each with `name`, `client_credential` and one or more `upstream_credentials`. Names and credentials are all different |
+| `models` | Client model to upstream model name. `"client" = "name"` selects the recorded case called `name`; `"client" = { upstream = "name", case = "case-id" }` uses another upstream name. This table, with the corpus, gives the fake provider its model table |
+| `retry.max_attempts`, `retry.retry_statuses` | The declared retry policy. Attempts count the first try |
+| `time_budgets.request_seconds`, `time_budgets.provider_timeout_seconds` | How long the suite waits for the target, and how long the target declares it waits for the provider |
+| `features.response_cache`, `features.rate_limits` | The optional features the target claims, as booleans |
+| `record_source`, `log_source` | Optional. `kind = "file"` with `path`, or `kind = "http"` with `url`. Where the target's per-call records and its logs can be read |
+
+A profile must map a client model to the case `chat-basic`, which the preflight uses.
 
 ### Observation schema, version 1
 
 The per-call record the suite understands at L2: call id, tenant, model, outcome (`ok`, `error`, `client_disconnect`, `cancelled`, `upstream_stream_error`), upstream attempts, normalized usage counters (input, cache read, cache write, output, reasoning; disjoint), and the provider's raw usage block. Each profile maps its target's records into this schema.
 
-### Report, version 1
+### Runner and report, version 1
 
-JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `fail`, `not_applicable`, `not_verifiable`), and evidence. A passing case carries no prompt or response text.
+`python -m openroi_llm_conformance run --profile <file> --recordings <directory> [--report <file>]`. The recordings directory is given on the command line; the corpus is not yet shipped inside the package.
+
+A run loads the profile, starts the fake provider and the attacker endpoint at the declared addresses, runs the **preflight**, runs the cases, stops the servers, writes the report and prints a summary. Its exit code is 0 when every applicable case passes, 1 when a case fails or the attacker endpoint was contacted, and 2 on a usage or setup error.
+
+**Preflight.** Before any case, the runner sends one plain chat request per tenant and checks that the target answers 200 and that the request reached the fake provider with one of that tenant's upstream credentials and the mapped upstream model. The preflight is not a case of the catalog. If it fails, the run is a setup error, attributed to the profile or to the way the target was configured: a wrong profile never shows up as a failed case.
+
+**Setup errors** have a stage: `profile` (the file is invalid, a port is not fixed, a model points at a case the corpus does not hold), `recordings`, `servers` (an address could not be bound), `preflight`, or `cases` (the cases could not be run). A setup error is not a verdict on the target, and the summary says so.
+
+**Report.** JSON, plus a human-readable summary on standard output. Top level: `report_version`, `catalog_version`, `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; no credentials), `started_at`, `finished_at`, `result` (`pass`, `fail`, `setup_error`), `setup_error`, `preflight` (`result`, `reason`, `evidence`), `isolation_tested`, `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes`, and `cases`. For each case: `id`, `level`, `result` (`pass`, `fail`, `not_applicable`, `not_verifiable`), `reason` and `evidence`.
+
+- A passing case carries no evidence at all: no prompt and no response text.
+- The evidence of a failing case is the statuses the client saw and the fake provider's log records for that case, which hold no prompt text. A reason is written by the case and never quotes a prompt or a response.
+- When the profile declares a single tenant, the isolation cases are `not_applicable`, `isolation_tested` is false, and the report and the summary say in so many words that tenant isolation was not tested.
+- When the attacker endpoint was contacted at any point, the run fails whatever the cases say, and the requests it received are in `attacker_evidence`.
 
 ## Business rules
 
@@ -146,6 +175,7 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 ## Edge cases
 
 - **Target declares one tenant:** ISO cases report `not_applicable`, and the report states that isolation was not tested.
+- **The profile does not match the target** (another upstream address, another credential, another model mapping): the preflight fails and the run ends as a setup error, before any case runs.
 - **Target exposes no record source:** L2 cases report `not_verifiable`.
 - **Request reaches the attacker endpoint:** the run fails, regardless of the case being run.
 - **Fake provider receives a model with no recording:** it returns an error that the report attributes to the profile, not to the target.
@@ -162,7 +192,7 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 - [x] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, 401 and 400; `synthetic_fault` files for 429 and 503
 - [x] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
-- [ ] The report follows version 1 and carries no prompt text for passing cases
+- [x] The report follows version 1 and carries no prompt text for passing cases
 - [ ] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
 - [ ] Coverage of the package is at least 80%
 - [ ] This spec and the index are updated
