@@ -32,7 +32,7 @@ uv run python -m openroi_llm_conformance.recorder \
   --out ../tests/fixtures/recorded
 ```
 
-The file is written to `tests/fixtures/recorded/<provider>/<model>/<case>.json`. `--provider` defaults to `openai`. For another OpenAI-compatible provider, pass `--provider`, `--base-url` and `--key-env`.
+The file is written to `tests/fixtures/recorded/<provider>/<model>/<case>.<date>.json`, where `<date>` is the day of the recording in UTC, written `YYYY-MM-DD`. `--provider` defaults to `openai`. For another OpenAI-compatible provider, pass `--provider`, `--base-url` and `--key-env`.
 
 What the recorder does on its own:
 
@@ -46,6 +46,7 @@ Notes on particular cases:
 
 - `chat-cached-prompt` sends the same request twice. The first response is discarded and never written. The second is recorded only if it reports cached tokens; otherwise nothing is written, and the case is run again.
 - `error-401` does not use your key. It sends the suite's synthetic key, because a provider repeats part of a rejected key in its error.
+- `models-list` has no model in its request, but its file still goes in a model directory. Pass the same `--model` as for the rest of the corpus you are recording, so that all the cases of one corpus sit in one directory.
 - `models-list` returns the account's model list. If the account owns models, their owner ids are account identifiers and the recorder refuses the result. Record this case with an account that owns none.
 
 ## When the recorder refuses
@@ -54,7 +55,7 @@ A refusal is not an error to work around. Nothing is rewritten by hand to make a
 
 - **A checker finding** (`key-pattern`, `account-identifier` and the others): read the rule and the place it names. If the response holds something that identifies the account or looks like a secret, the recording cannot be published as it is. If you believe the finding is a false positive, open an issue with the rule id and the place, without the value; a change to the checker goes through its own reviewed PR.
 - **Unexpected status or shape**: the provider did not answer as the case expects. Check the model name and the account's access, then run the case again.
-- **File already exists**: see "Re-recording" below.
+- **File already exists**: the case was already recorded today for this model. See "Re-recording" below.
 
 ## Review
 
@@ -71,9 +72,9 @@ Every new recording is reviewed by an Openb maintainer in the PR that adds it. T
 
 Recordings are immutable. A recording that is in `main` is never edited and never replaced in place; the recorder refuses to overwrite it.
 
-A new recording of the same case is a new file. The path has no date in it, so today an old and a new recording of the same case can coexist only under a different model name, which is the usual situation: a provider's format changes together with a new model version.
+A new recording of the same case is a new file, because the file name carries the date: `chat-basic.2026-12-01.json` and `chat-basic.2027-03-15.json` sit side by side. The suite uses the newest recording of a case by default. Older ones stay in the repository: they are never edited, renamed or removed.
 
-**Open point.** Re-recording the same case against the same model name has no place in the current path layout, because both files would be `<provider>/<model>/<case>.json`. This is undecided. Until it is decided, do not delete or rename an existing recording to make room: raise it in the PR.
+The recorder refuses a second recording of the same case for the same model on the same date. If a recording made today is not good, do not commit it; delete your own uncommitted file and record again. Once a recording is in `main`, a correction is a new recording on a later date.
 
 ## After recording
 

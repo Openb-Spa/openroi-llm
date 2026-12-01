@@ -27,6 +27,7 @@ from openroi_llm_conformance.recordings.format import (
     Recording,
     RecordingFormatError,
     parse_recording,
+    recording_relative_path,
     safe_name,
 )
 
@@ -365,16 +366,15 @@ def check_file(path: Path, *, catalog: Catalog | None = None) -> list[Finding]:
 
 
 def _check_location(source: str, relative: Path, recording: Recording) -> list[Finding]:
-    meta = recording.meta
-    expected = f"{meta.provider}/{meta.upstream_model}/{meta.case}.json"
-    if relative.as_posix() == expected:
+    if relative.as_posix() == recording_relative_path(recording.meta):
         return []
     return [
         Finding(
             source,
             RULE_PATH_MISMATCH,
             "$.meta",
-            "the file must be at <provider>/<upstream_model>/<case>.json, as its metadata says",
+            "the file must be at <provider>/<upstream_model>/<case>.<recorded_at>.json, "
+            "as its metadata says",
         )
     ]
 

@@ -152,7 +152,8 @@ def text_of(recording: JSON) -> str:
 def write(root: Path, recording: dict[str, JSON]) -> Path:
     """Write a recording under ``root`` at the place its metadata names."""
     meta = section(recording, "meta")
-    path = root / str(meta["provider"]) / str(meta["upstream_model"]) / f"{meta['case']}.json"
+    name = f"{meta['case']}.{meta['recorded_at']}.json"
+    path = root / str(meta["provider"]) / str(meta["upstream_model"]) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text_of(recording), encoding="utf-8")
     return path

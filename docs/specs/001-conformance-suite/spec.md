@@ -26,9 +26,9 @@ All five contracts carry a version number (Constitution §2, versioned contracts
 
 ### Wire recording, format 1
 
-One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
+One JSON file per recording, at `tests/fixtures/recorded/<provider>/<upstream_model>/<case>.<recorded_at>.json`, where `<recorded_at>` is the date in the file's metadata, written `YYYY-MM-DD`. Several dated recordings of the same case coexist; a consumer uses the newest one unless it asks for another. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
 
-- `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and they are the three parts of the file's path.
+- `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and, with `recorded_at`, they make up the file's path.
 - `request`: `method` (`GET` or `POST`), `path`, `headers` and `body`. `body` is the JSON value that was sent, or `null` for a request without one.
 - `response`: `status`, `headers`, and exactly one of `body` or `events`. `body` is the JSON value received. `events` is the ordered list of streaming events, each one a string with the raw text of one server-sent event, terminator included, so that joining the strings gives the stream exactly as received.
 - `headers` is an object from header name to value. Names are lowercase. The request allowlist is `accept` and `content-type`; the response allowlist is `content-type` and `retry-after`. Authentication headers are never recorded.
@@ -63,7 +63,7 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 4. **Tenant identification.** Each tenant's upstream credentials are distinct synthetic values; the fake provider identifies the tenant by the credential it receives.
 5. **Synthetic prompts only.** The recorder accepts prompts only from the catalog versioned in the repository. It builds each request from the catalog and a fixed table of cases, and has no way to take free text.
 6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern or an account identifier, headers only from the allowlist, `prompt_id` in the catalog, request text equal to the catalog's, metadata complete, file at the path its metadata names) and a human review by an Openb maintainer in the PR that adds or changes it.
-7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one. The recorder never overwrites a file.
+7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one. The date is part of the file name, so the old and the new recording coexist; none is ever edited or removed. The recorder never overwrites a file, and refuses a second recording of the same case for the same model on the same date.
 8. **Neutrality.** The suite never imports any part of the engine. A test enforces it.
 9. **Every case can fail.** Each case is proven, in the suite's own tests, to fail against a deliberately broken toy gateway and to pass against a correct one.
 10. **No outbound calls** beyond the target and the suite's own fake providers (§1.11). The recorder, which calls real providers, is a development tool and never runs in CI.

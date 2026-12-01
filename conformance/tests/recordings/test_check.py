@@ -583,19 +583,53 @@ def test_check_directory_reports_every_bad_file(tmp_path: Path) -> None:
     assert checked == 3
     assert [(f.file, f.rule) for f in findings] == [
         ("openai/broken.json", check.RULE_FORMAT),
-        (f"openai/{factory.UPSTREAM_MODEL}/chat-stream.json", check.RULE_AUTH_HEADER),
+        (
+            f"openai/{factory.UPSTREAM_MODEL}/chat-stream.2026-11-30.json",
+            check.RULE_AUTH_HEADER,
+        ),
     ]
 
 
-def test_check_directory_rejects_a_file_in_the_wrong_place(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        "another-name.2026-11-30.json",
+        "chat-basic.json",
+        "chat-basic.2026-12-01.json",
+        "chat-basic.20261130.json",
+        "chat-basic-2026-11-30.json",
+    ],
+)
+def test_check_directory_rejects_a_file_in_the_wrong_place(tmp_path: Path, name: str) -> None:
     path = factory.write(tmp_path, factory.non_streaming())
-    path.rename(path.with_name("another-name.json"))
+    path.rename(path.with_name(name))
 
     _, findings = check.check_directory(tmp_path)
 
     assert [(f.file, f.rule) for f in findings] == [
-        (f"openai/{factory.UPSTREAM_MODEL}/another-name.json", check.RULE_PATH_MISMATCH)
+        (f"openai/{factory.UPSTREAM_MODEL}/{name}", check.RULE_PATH_MISMATCH)
     ]
+
+
+def test_check_directory_rejects_a_file_under_the_wrong_model(tmp_path: Path) -> None:
+    path = factory.write(tmp_path, factory.non_streaming())
+    other = tmp_path / "openai" / "another-model"
+    other.mkdir()
+    path.rename(other / path.name)
+
+    _, findings = check.check_directory(tmp_path)
+
+    assert [f.rule for f in findings] == [check.RULE_PATH_MISMATCH]
+
+
+def test_dated_recordings_of_one_case_coexist(tmp_path: Path) -> None:
+    older = factory.non_streaming()
+    newer = factory.non_streaming()
+    factory.section(newer, "meta")["recorded_at"] = "2026-12-15"
+    factory.write(tmp_path, older)
+    factory.write(tmp_path, newer)
+
+    assert check.check_directory(tmp_path) == (2, [])
 
 
 def test_check_directory_rejects_a_file_that_is_not_a_recording(tmp_path: Path) -> None:

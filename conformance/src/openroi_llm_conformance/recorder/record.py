@@ -10,7 +10,8 @@ What it guarantees:
   never logged, never put in an error and never written.
 - The result goes through the recording checker before it is written. A
   recording with findings is not written.
-- An existing recording is never overwritten (business rule 7).
+- An existing recording is never overwritten (business rule 7). The file name
+  carries the date, so a later recording of the same case is a new file.
 - Nothing in the response is rewritten. Headers outside the allowlists are
   not part of format 1 and are left out; everything else is kept as received,
   and a response the checker rejects is refused, not edited.
@@ -42,7 +43,7 @@ from openroi_llm_conformance.recordings.check import (
     Finding,
     check_recording_text,
 )
-from openroi_llm_conformance.recordings.format import FORMAT_VERSION
+from openroi_llm_conformance.recordings.format import FORMAT_VERSION, recording_file_name
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_KEY_ENV = "OPENAI_API_KEY"
@@ -245,12 +246,16 @@ def record_case(
             )
     if not out.is_dir():
         raise RecorderError("the output directory does not exist")
-    relative = f"{provider}/{model}/{case.id}.json"
-    target = out / provider / model / f"{case.id}.json"
+    recorded_at = today or datetime.now(UTC).date()
+    file_name = recording_file_name(case.id, recorded_at)
+    relative = f"{provider}/{model}/{file_name}"
+    target = out / provider / model / file_name
+    already_there = (
+        f"{relative} already exists: this case was already recorded today for this model. "
+        "Recordings are immutable and are never overwritten"
+    )
     if target.exists():
-        raise RecordingRefusedError(
-            f"{relative} already exists; recordings are immutable and are never overwritten"
-        )
+        raise RecordingRefusedError(already_there)
 
     used_catalog = catalog or load_catalog()
     url = _check_base_url(base_url) + case.endpoint
@@ -276,7 +281,7 @@ def record_case(
             "format_version": FORMAT_VERSION,
             "provider": provider,
             "upstream_model": model,
-            "recorded_at": (today or datetime.now(UTC).date()).isoformat(),
+            "recorded_at": recorded_at.isoformat(),
             "case": case.id,
             "recorder_version": __version__,
             "prompt_id": case.prompt_id,
@@ -308,7 +313,5 @@ def record_case(
         with target.open("x", encoding="utf-8", newline="\n") as file:
             file.write(text)
     except FileExistsError:
-        raise RecordingRefusedError(
-            f"{relative} already exists; recordings are immutable and are never overwritten"
-        ) from None
+        raise RecordingRefusedError(already_there) from None
     return target

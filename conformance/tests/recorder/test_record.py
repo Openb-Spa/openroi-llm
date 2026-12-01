@@ -21,7 +21,7 @@ from openroi_llm_conformance.recorder.record import (
     split_events,
 )
 from openroi_llm_conformance.recordings import check
-from openroi_llm_conformance.recordings.format import load_recording
+from openroi_llm_conformance.recordings.format import load_recording, newest_recording
 
 CATALOG = load_catalog()
 KEY_ENV = "CONFORMANCE_TEST_KEY"
@@ -114,7 +114,7 @@ def test_each_case_sends_the_expected_request_and_writes_a_valid_file(
 
     path = _record(stub, tmp_path, case_id)
 
-    assert path == tmp_path / "openai" / upstream.MODEL / f"{case_id}.json"
+    assert path == tmp_path / "openai" / upstream.MODEL / f"{case_id}.2026-12-01.json"
     assert check.check_directory(tmp_path) == (1, [])
 
     expected_body = build_body(case, upstream.MODEL, CATALOG)
@@ -307,11 +307,54 @@ def test_an_existing_recording_is_never_overwritten(stub: StubUpstream, tmp_path
     path = _record(stub, tmp_path, "chat-basic")
     before = path.read_bytes()
 
-    with pytest.raises(RecordingRefusedError, match="never overwritten"):
+    with pytest.raises(RecordingRefusedError, match="already recorded today") as caught:
         _record(stub, tmp_path, "chat-basic")
 
+    assert "never overwritten" in str(caught.value)
     assert path.read_bytes() == before
     assert len(stub.seen) == 1
+
+
+def test_a_later_recording_of_the_same_case_is_a_new_file(
+    stub: StubUpstream, tmp_path: Path
+) -> None:
+    stub.will_answer(upstream.chat_completion(), upstream.chat_completion(content="Marble."))
+    first = _record(stub, tmp_path, "chat-basic")
+    before = first.read_bytes()
+
+    second = record_case(
+        "chat-basic",
+        model=upstream.MODEL,
+        out=tmp_path,
+        base_url=stub.url,
+        key_env=KEY_ENV,
+        environ={KEY_ENV: upstream.fake_key()},
+        today=date(2027, 1, 2),
+    )
+
+    assert first.name == "chat-basic.2026-12-01.json"
+    assert second.name == "chat-basic.2027-01-02.json"
+    assert first.read_bytes() == before
+    assert newest_recording(tmp_path, "openai", upstream.MODEL, "chat-basic") == second
+    assert check.check_directory(tmp_path) == (2, [])
+
+
+def test_without_a_date_given_the_file_is_named_for_today(
+    stub: StubUpstream, tmp_path: Path
+) -> None:
+    stub.will_answer(upstream.chat_completion())
+
+    path = record_case(
+        "chat-basic",
+        model=upstream.MODEL,
+        out=tmp_path,
+        base_url=stub.url,
+        key_env=KEY_ENV,
+        environ={KEY_ENV: upstream.fake_key()},
+    )
+
+    assert path.name == f"chat-basic.{load_recording(path).meta.recorded_at.isoformat()}.json"
+    assert check.check_directory(tmp_path) == (1, [])
 
 
 def test_a_result_the_checker_rejects_is_not_written(stub: StubUpstream, tmp_path: Path) -> None:

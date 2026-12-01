@@ -53,7 +53,8 @@ def test_a_recording_is_written_and_its_path_printed(
     assert main(_arguments(stub, tmp_path)) == 0
 
     captured = capsys.readouterr()
-    assert f"openai/{upstream.MODEL}/chat-basic.json" in captured.out
+    assert f"openai/{upstream.MODEL}/chat-basic." in captured.out
+    assert ".json" in captured.out
     assert "human review" in captured.out
     assert key not in captured.out + captured.err
     assert check.check_directory(tmp_path) == (1, [])

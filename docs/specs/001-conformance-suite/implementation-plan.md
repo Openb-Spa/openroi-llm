@@ -55,7 +55,7 @@ Each step is one coupled commit (PAD §5), on branch `feat/001-conformance-suite
 
 ### 5. First recorded corpus (OpenAI format)
 
-- Files: `tests/fixtures/recorded/openai/<model>/*.json`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400 errors. Hand-written `synthetic_fault` files for 429, 503, broken stream and timeout (think §4.3).
+- Files: `tests/fixtures/recorded/openai/<model>/<case>.<date>.json`. Cases: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, model list, 401 and 400 errors. Hand-written `synthetic_fault` files for 429, 503, broken stream and timeout (think §4.3).
 - Test: the checker passes over all of them.
 - Human step: an Openb maintainer reviews every file in the PR (§2, Wire recordings). Depends on Q-2 and Q-8.
 - Risk covered: R3.

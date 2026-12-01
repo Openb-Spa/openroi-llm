@@ -14,7 +14,10 @@ from openroi_llm_conformance.recordings.format import (
     RecordingFormatError,
     load_recording,
     loads_recording,
+    newest_recording,
     parse_recording,
+    recording_file_name,
+    recording_relative_path,
     safe_name,
 )
 
@@ -291,3 +294,83 @@ def test_load_recording_rejects_a_file_that_is_not_utf8(tmp_path: Path) -> None:
         load_recording(path)
 
     assert caught.value.problem == "json"
+
+
+# File names and the newest recording.
+
+
+def _dated(root: Path, recorded_at: str, case: str = "chat-basic") -> Path:
+    data = factory.non_streaming()
+    meta = factory.section(data, "meta")
+    meta["recorded_at"] = recorded_at
+    meta["case"] = case
+    return factory.write(root, data)
+
+
+def test_the_file_name_carries_the_case_and_the_date() -> None:
+    recording = parse_recording(factory.non_streaming(), source="case.json")
+
+    assert recording_file_name("chat-basic", date(2026, 11, 30)) == "chat-basic.2026-11-30.json"
+    assert recording_relative_path(recording.meta) == (
+        f"openai/{factory.UPSTREAM_MODEL}/chat-basic.2026-11-30.json"
+    )
+
+
+def test_the_newest_of_several_dated_recordings_is_chosen(tmp_path: Path) -> None:
+    _dated(tmp_path, "2026-11-30")
+    newest = _dated(tmp_path, "2027-01-02")
+    _dated(tmp_path, "2026-12-15")
+    _dated(tmp_path, "2027-06-01", case="chat-stream")
+
+    found = newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat-basic")
+
+    assert found == newest
+    assert found is not None
+    assert load_recording(found).meta.recorded_at == date(2027, 1, 2)
+
+
+def test_there_is_no_newest_recording_when_there_is_none(tmp_path: Path) -> None:
+    _dated(tmp_path, "2026-11-30", case="chat-stream")
+
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat-basic") is None
+    assert newest_recording(tmp_path, "openai", "another-model", "chat-basic") is None
+    assert newest_recording(tmp_path, "another-provider", "m", "chat-basic") is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "chat-basic.json",
+        "chat-basic.2026-13-01.json",
+        "chat-basic.2026-02-30.json",
+        "chat-basic.20261130.json",
+        "chat-basic.2026-11-30.txt",
+        "chat-basic.2026-11-30.json.bak",
+        "chat-basic-2026-11-30.json",
+        "chat-basic.extra.2026-11-30.json",
+        "other.chat-basic.2026-11-30.json",
+    ],
+)
+def test_a_malformed_file_name_is_never_the_newest(tmp_path: Path, name: str) -> None:
+    good = _dated(tmp_path, "2026-11-30")
+    (good.parent / name).write_text("{}", encoding="utf-8")
+
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat-basic") == good
+
+    good.unlink()
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat-basic") is None
+
+
+def test_a_directory_named_like_a_recording_is_ignored(tmp_path: Path) -> None:
+    good = _dated(tmp_path, "2026-11-30")
+    (good.parent / "chat-basic.2027-01-01.json").mkdir()
+
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat-basic") == good
+
+
+def test_a_case_whose_name_contains_a_dot_is_told_apart(tmp_path: Path) -> None:
+    plain = _dated(tmp_path, "2026-11-30", case="chat")
+    dotted = _dated(tmp_path, "2026-12-01", case="chat.v2")
+
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat") == plain
+    assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat.v2") == dotted
