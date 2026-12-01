@@ -1,0 +1,79 @@
+"""Faults the fake provider can be told to produce.
+
+A fault is deterministic: nothing here is random, and the only waiting is the
+delay a fault asks for. A fault applies to one credential, to one model, to
+both, or to every request, and for a set number of requests or always.
+"""
+
+from dataclasses import dataclass
+
+from openroi_llm_conformance.fake_provider.table import Route
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedError:
+    """Answer with a recorded error response, such as the 401, 400, 429 or 503."""
+
+    route: Route
+
+    @property
+    def label(self) -> str:
+        return f"recorded-error:{self.route.case}"
+
+
+@dataclass(frozen=True, slots=True)
+class BreakStream:
+    """Send the first ``after_events`` events of the stream, then drop the connection.
+
+    The connection is closed without the end of the HTTP response, so the
+    client sees a transport error, not a short but well-formed stream.
+    """
+
+    after_events: int
+
+    def __post_init__(self) -> None:
+        if self.after_events < 0:
+            raise ValueError("after_events must not be negative")
+
+    @property
+    def label(self) -> str:
+        return f"break-stream:{self.after_events}"
+
+
+@dataclass(frozen=True, slots=True)
+class Delay:
+    """Wait ``seconds`` before answering, then answer as usual."""
+
+    seconds: float
+
+    def __post_init__(self) -> None:
+        if self.seconds <= 0:
+            raise ValueError("seconds must be greater than zero")
+
+    @property
+    def label(self) -> str:
+        return f"delay:{self.seconds:g}"
+
+
+type Fault = RecordedError | BreakStream | Delay
+
+
+@dataclass(slots=True)
+class Injection:
+    """A fault with the requests it applies to. ``remaining`` is ``None`` for always."""
+
+    fault: Fault
+    credential: str | None
+    model: str | None
+    remaining: int | None
+
+    def matches(self, credential: str | None, model: str | None) -> bool:
+        if self.remaining is not None and self.remaining <= 0:
+            return False
+        if self.credential is not None and self.credential != credential:
+            return False
+        return self.model is None or self.model == model
+
+    def consume(self) -> None:
+        if self.remaining is not None:
+            self.remaining -= 1

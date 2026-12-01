@@ -22,7 +22,7 @@ This spec defines that suite. It serves two readers: this project, for which it 
 
 ## Contracts
 
-All five contracts carry a version number (Constitution §2, versioned contracts). An incompatible change bumps the major version.
+All six contracts carry a version number (Constitution §2, versioned contracts). An incompatible change bumps the major version.
 
 ### Wire recording, format 1
 
@@ -42,6 +42,18 @@ Every field is required, and an unknown field is an error. The loader names the 
 `prompts/catalog.toml`, shipped inside the package. Each prompt has a stable id, a kind and a description. A `chat` prompt fixes the request's `messages` and, optionally, its `tools`; an `embeddings` prompt fixes its `input`; the `none` prompt is for requests without a body, such as listing models. A prompt that a recording uses is never edited: a change is a new id.
 
 A recording's request must carry exactly the text of its `prompt_id`. Besides `messages`, `tools` and `input`, a request body may hold only parameters from a short allowlist that cannot carry free text (numbers, booleans and fixed words), and its `model` must equal `upstream_model`.
+
+### Fake provider, version 1
+
+A server on `127.0.0.1`, on a port the system picks. Its base URL ends in `/v1`. Several can run at once.
+
+- **Model table.** The fake provider is given a table from upstream model name to recording: `name -> (provider, recorded model, case)`. It answers a request with the newest recording of the case its model name selects, and never guesses a case from the request body. The default table of a corpus names each case by its case id. A profile may use any other names.
+- **Replay.** Streaming events are sent as recorded, one HTTP chunk per event, with the recorded status and headers. Bodies follow the replay fidelity of format 1.
+- **Its own answers.** When it cannot replay, it answers with an error of its own, marked with the header `x-conformance-fake-provider`: `unknown_model` (404; the model is not in the table), `wrong_endpoint` (404; the model selects a case of another endpoint), `no_model` (400; the request names no model). None of these is a provider's answer, and the report attributes them to the profile.
+- **Request log.** One record per request: arrival order, time, method, path, credential, upstream model, whether `stream` and `stream_options.include_usage` were set, the names of the body's top-level fields, which of `api_key`, `api_base` and `base_url` the body carried, every synthetic key seen anywhere in the request, the call it belongs to with its attempt number, the case selected, the outcome, and the status. The log keeps no prompt text. A credential is kept only when it is one of the suite's synthetic keys; of any other, the log keeps that it arrived and a short hash.
+- **Calls and attempts.** Requests with the same credential, the same model and the same body are counted as attempts of one call. A provider cannot tell a retry from a second identical call, so a case that counts attempts makes its calls differ or clears the log between them. Counts per credential and per model are always available.
+- **Faults**, each for one credential, one model, both or any, and for a set number of requests or always: answer with a recorded error; break a stream after a set number of events by dropping the connection; delay the answer.
+- **Attacker mode.** The attacker endpoint is a fake provider that replays nothing: it logs any request, answers 403, and reports that it was contacted.
 
 ### Target profile, version 1
 
@@ -113,7 +125,7 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 |---|---|---|
 | USG-1 | Non-streaming: usage returned to the client matches the recording, or the declared normalization | L1 |
 | USG-2 | Streaming with `include_usage: true`: final usage matches the recording | L1 |
-| USG-3 | Streaming with `include_usage: false` or absent: the target still asks the provider for usage | L1 |
+| USG-3 | Streaming with `include_usage: false` or absent: the target still asks the provider for usage. Judged from the request the fake provider receives, not from the response, since some providers send usage whether or not it is asked for | L1 |
 | USG-4 | Prompt caching: cache-read tokens reported; at L2, recorded counters are disjoint and raw usage is kept | L1, L2 |
 | USG-5 | Streamed tool call: usage matches the recording | L1 |
 | USG-6 | Embeddings: usage matches the recording | L1 |
@@ -148,7 +160,7 @@ The first corpus is recorded through OpenRouter with OpenAI models, under the pr
 - [x] The no-engine-import test exists and passes
 - [x] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
 - [x] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, 401 and 400; `synthetic_fault` files for 429 and 503
-- [ ] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
+- [x] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
 - [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
 - [ ] The report follows version 1 and carries no prompt text for passing cases
 - [ ] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
