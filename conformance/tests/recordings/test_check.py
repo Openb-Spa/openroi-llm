@@ -258,6 +258,29 @@ def test_ordinary_text_is_not_flagged(text: str) -> None:
     assert check.key_patterns_in(text) == []
 
 
+# Account identifiers.
+
+
+@pytest.mark.parametrize("prefix", ["org-", "user-", "proj_"])
+def test_an_account_identifier_is_rejected(prefix: str) -> None:
+    identifier = prefix + factory.fake_random_token()[:24]
+    data = factory.non_streaming()
+    factory.section(data, "response", "body")["owned_by"] = identifier
+
+    findings = [f for f in _findings(data) if f.rule == check.RULE_ACCOUNT_IDENTIFIER]
+
+    assert [f.location for f in findings] == ["$.response.body.owned_by"]
+    assert identifier not in str(findings[0])
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a user-friendly answer", "org-chart", "proj_notes", "owned by system", "user-12345"],
+)
+def test_ordinary_text_is_not_an_account_identifier(text: str) -> None:
+    assert not check.holds_account_identifier(text)
+
+
 # The no-echo property.
 
 

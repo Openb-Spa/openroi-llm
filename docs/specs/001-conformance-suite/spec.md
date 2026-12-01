@@ -61,13 +61,32 @@ JSON, plus a human-readable summary. For each case: id, level, result (`pass`, `
 2. **Usage and failure behavior are checked against the profile.** A declaration the suite cannot observe is reported as `not_verifiable`, never as `pass`.
 3. **Case selection.** The fake provider picks a recording by the upstream model name.
 4. **Tenant identification.** Each tenant's upstream credentials are distinct synthetic values; the fake provider identifies the tenant by the credential it receives.
-5. **Synthetic prompts only.** The recorder accepts prompts only from the catalog versioned in the repository.
-6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern, headers only from the allowlist, `prompt_id` in the catalog, request text equal to the catalog's, metadata complete, file at the path its metadata names) and a human review by an Openb maintainer in the PR that adds or changes it.
-7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one.
+5. **Synthetic prompts only.** The recorder accepts prompts only from the catalog versioned in the repository. It builds each request from the catalog and a fixed table of cases, and has no way to take free text.
+6. **Recording gate.** Every recording passes the automated checker in CI (no authentication headers, nothing matching a key pattern or an account identifier, headers only from the allowlist, `prompt_id` in the catalog, request text equal to the catalog's, metadata complete, file at the path its metadata names) and a human review by an Openb maintainer in the PR that adds or changes it.
+7. **Recordings are immutable.** A change in a provider's format is a new recording with a new date, never an edit of an old one. The recorder never overwrites a file.
 8. **Neutrality.** The suite never imports any part of the engine. A test enforces it.
 9. **Every case can fail.** Each case is proven, in the suite's own tests, to fail against a deliberately broken toy gateway and to pass against a correct one.
 10. **No outbound calls** beyond the target and the suite's own fake providers (§1.11). The recorder, which calls real providers, is a development tool and never runs in CI.
-11. **Real keys** exist only in the recorder's environment variables (§1.9). Openb records with its own accounts.
+11. **Real keys** exist only in the recorder's environment variables (§1.9). Openb records with its own accounts. The recorder never logs or writes the key, and the case that records a rejected credential sends a synthetic key, not the real one.
+12. **A recording is kept as received or not at all.** The recorder leaves out the headers that are not on the allowlists, which are not part of format 1, and changes nothing else. It runs the checker on the result before writing; a result with a finding is refused, never edited to pass.
+
+## Recorder cases, version 1
+
+The cases the recorder can make, each with its endpoint, its prompt and its fixed parameters:
+
+| Case | Request | Prompt | Notes |
+|---|---|---|---|
+| `chat-basic` | `POST /v1/chat/completions` | `chat-basic` | |
+| `chat-stream-usage` | `POST /v1/chat/completions`, streaming, `include_usage: true` | `chat-stream` | |
+| `chat-stream` | `POST /v1/chat/completions`, streaming | `chat-stream` | |
+| `chat-stream-tool-call` | `POST /v1/chat/completions`, streaming, `include_usage: true`, `tool_choice: required` | `chat-tool-call` | |
+| `chat-cached-prompt` | `POST /v1/chat/completions` | `chat-cache-prefix` | Sent twice. The first response is discarded; the second is recorded only if it reports cached tokens |
+| `embeddings-basic` | `POST /v1/embeddings`, `encoding_format: float` | `embeddings-basic` | |
+| `models-list` | `GET /v1/models` | `none` | |
+| `error-401` | `POST /v1/chat/completions` | `chat-basic` | Sent with a synthetic key |
+| `error-400` | `POST /v1/chat/completions`, `max_tokens: -1` | `chat-basic` | |
+
+A case is refused if the provider answers with another status, or with a stream where a single body is expected, or the reverse.
 
 ## Case catalog, version 1
 
