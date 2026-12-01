@@ -26,7 +26,7 @@ All five contracts carry a version number (Constitution §2, versioned contracts
 
 ### Wire recording, format 1
 
-One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`.
+One JSON file per case, at `tests/fixtures/recorded/<provider>/<model>/<case>.json`. That directory holds recordings and nothing else; the one exception is an empty `.gitkeep` at its top, which keeps the directory in git while it has no recordings.
 
 - `meta`: `format_version` (the integer 1), `provider`, `upstream_model`, `recorded_at` (a date, `YYYY-MM-DD`), `case`, `recorder_version`, `prompt_id`, and `synthetic_fault` (boolean; true for a file written by hand to represent a fault that cannot be provoked on demand). `provider`, `upstream_model` and `case` use only letters, digits, `.`, `_` and `-`, and they are the three parts of the file's path.
 - `request`: `method` (`GET` or `POST`), `path`, `headers` and `body`. `body` is the JSON value that was sent, or `null` for a request without one.

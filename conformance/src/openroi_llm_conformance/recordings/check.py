@@ -40,6 +40,10 @@ RULE_PROMPT_MISMATCH = "prompt-mismatch"
 RULE_PATH_MISMATCH = "path-mismatch"
 RULE_UNEXPECTED_FILE = "unexpected-file"
 
+# The only file under the recordings directory that is not a recording. It
+# keeps the directory in git while it holds no recordings, and must be empty.
+PLACEHOLDER_FILE = ".gitkeep"
+
 # The only headers a recording may carry. Everything else is rejected.
 REQUEST_HEADER_ALLOWLIST = frozenset({"accept", "content-type"})
 RESPONSE_HEADER_ALLOWLIST = frozenset({"content-type", "retry-after"})
@@ -358,7 +362,9 @@ def check_directory(root: Path, *, catalog: Catalog | None = None) -> tuple[int,
 
     Returns the number of recordings checked and the findings. A file that is
     not a ``.json`` recording is itself a finding: nothing in the recordings
-    directory goes unchecked.
+    directory goes unchecked. The one exception is the placeholder that keeps
+    the directory in git: an empty file named ``.gitkeep``, directly under
+    ``root``.
     """
     used_catalog = catalog or load_catalog()
     findings: list[Finding] = []
@@ -366,6 +372,8 @@ def check_directory(root: Path, *, catalog: Catalog | None = None) -> tuple[int,
     for path in sorted(item for item in root.rglob("*") if item.is_file()):
         relative = path.relative_to(root)
         source = relative.as_posix()
+        if source == PLACEHOLDER_FILE and path.stat().st_size == 0:
+            continue
         if path.suffix != ".json":
             findings.append(
                 Finding(source, RULE_UNEXPECTED_FILE, "$", "only .json recordings belong here")

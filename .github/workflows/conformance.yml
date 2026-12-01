@@ -1,0 +1,59 @@
+# The gate of the conformance suite (spec 001, implementation plan step 3).
+#
+# It checks the suite itself (lint, format, types, tests with coverage) and
+# every wire recording under tests/fixtures/recorded/ (business rule 6).
+# Actions are pinned by full commit SHA (Constitution 1.19, ADR-016).
+# The workflow reads the repository and nothing else: no secrets, no writes.
+
+name: conformance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    name: Suite and recordings
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: conformance
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Install from the lock file
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run --locked ruff check .
+
+      - name: Check formatting
+        run: uv run --locked ruff format --check .
+
+      - name: Check types
+        run: uv run --locked mypy
+
+      - name: Run the tests with coverage
+        run: uv run --locked pytest
+
+      - name: Check the wire recordings
+        run: uv run --locked python -m openroi_llm_conformance.recordings.check ../tests/fixtures/recorded
