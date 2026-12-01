@@ -37,6 +37,13 @@ METHODS = ("GET", "POST")
 type Problem = Literal["json", "missing", "unknown", "type", "value"]
 
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# A model name is one or more such parts joined by "/", as in "vendor/model".
+# Each part becomes a directory of the recording's path.
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
+
+# The ``recorder_version`` of a recording written by hand. Such a file is a
+# ``synthetic_fault``; no recorder made it, and it does not claim one did.
+HAND_WRITTEN = "hand-written"
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _HEADER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _FIELD_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,39}")
@@ -161,6 +168,17 @@ class _Reader:
             )
         return value
 
+    def model_name(self, field: str) -> str:
+        value = self.string(field)
+        if not MODEL_NAME.fullmatch(value):
+            raise self.error(
+                field,
+                "value",
+                "must be one or more names joined by '/', each using only letters, digits, "
+                "'.', '_' and '-', and starting with a letter or a digit",
+            )
+        return value
+
     def integer(self, field: str) -> int:
         value = self._value[field]
         if isinstance(value, bool) or not isinstance(value, int):
@@ -202,15 +220,23 @@ def _parse_meta(reader: _Reader) -> Meta:
         recorded_at = date.fromisoformat(recorded_at_text)
     except ValueError:
         raise reader.error("recorded_at", "value", "is not a real calendar date") from None
+    recorder_version = reader.string("recorder_version")
+    synthetic_fault = reader.boolean("synthetic_fault")
+    if synthetic_fault != (recorder_version == HAND_WRITTEN):
+        raise reader.error(
+            "recorder_version",
+            "value",
+            f"must be '{HAND_WRITTEN}' when synthetic_fault is true, and only then",
+        )
     return Meta(
         format_version=format_version,
         provider=reader.slug("provider"),
-        upstream_model=reader.slug("upstream_model"),
+        upstream_model=reader.model_name("upstream_model"),
         recorded_at=recorded_at,
         case=reader.slug("case"),
-        recorder_version=reader.string("recorder_version"),
+        recorder_version=recorder_version,
         prompt_id=reader.string("prompt_id"),
-        synthetic_fault=reader.boolean("synthetic_fault"),
+        synthetic_fault=synthetic_fault,
     )
 
 
@@ -286,7 +312,10 @@ def recording_file_name(case: str, recorded_at: date) -> str:
 
 
 def recording_relative_path(meta: Meta) -> str:
-    """Where a recording lives under the recordings directory, with ``/`` separators."""
+    """Where a recording lives under the recordings directory, with ``/`` separators.
+
+    A model name with a ``/`` in it, such as ``vendor/model``, spans two directories.
+    """
     name = recording_file_name(meta.case, meta.recorded_at)
     return f"{meta.provider}/{meta.upstream_model}/{name}"
 

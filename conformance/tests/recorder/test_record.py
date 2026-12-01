@@ -27,6 +27,19 @@ CATALOG = load_catalog()
 KEY_ENV = "CONFORMANCE_TEST_KEY"
 TODAY = date(2026, 12, 1)
 
+# Every header the recorder may send. Nothing here names this project, and
+# there is no attribution header such as a referer or a title.
+SENT_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "user-agent",
+}
+
 ANSWERS: dict[str, tuple[Canned, ...]] = {
     "chat-basic": (upstream.chat_completion(),),
     "chat-stream-usage": (upstream.stream(with_usage=True),),
@@ -122,7 +135,8 @@ def test_each_case_sends_the_expected_request_and_writes_a_valid_file(
         assert seen.method == case.method
         assert seen.path == "/v1" + case.endpoint
         assert seen.headers["accept-encoding"] == "identity"
-        assert seen.headers["user-agent"].startswith("openroi-llm-conformance-recorder/")
+        assert seen.headers["user-agent"] == "conformance-recorder"
+        assert set(seen.headers) <= SENT_HEADERS
         if expected_body is None:
             assert seen.body == b""
         else:
@@ -495,8 +509,12 @@ def test_split_events_loses_nothing(text: str, events: list[str]) -> None:
     ("options", "reason"),
     [
         ({"case_id": "not-a-case"}, "unknown case"),
-        ({"model": "a model"}, "the model must use only"),
-        ({"model": "../up"}, "the model must use only"),
+        ({"model": "a model"}, "the model must be one or more names"),
+        ({"model": "../up"}, "the model must be one or more names"),
+        ({"model": "vendor//model"}, "the model must be one or more names"),
+        ({"model": "/vendor/model"}, "the model must be one or more names"),
+        ({"model": "vendor/model/"}, "the model must be one or more names"),
+        ({"model": "vendor/model:tag"}, "the model must be one or more names"),
         ({"provider": "open/ai"}, "the provider must use only"),
         ({"base_url": "ftp://127.0.0.1/v1"}, "http or https"),
         ({"base_url": "http://example.invalid/v1"}, "plain http is allowed only for a local"),
@@ -549,3 +567,54 @@ def test_written_json_is_readable_text(stub: StubUpstream, tmp_path: Path) -> No
     written: JSON = json.loads(raw)
     assert isinstance(written, dict)
     assert list(written) == ["meta", "request", "response"]
+
+
+# Model names with a slash, and streams with comment lines.
+
+
+def test_a_model_name_with_a_slash_spans_two_directories(
+    stub: StubUpstream, tmp_path: Path
+) -> None:
+    model = "vendor/small-model-1"
+    stub.will_answer(upstream.chat_completion())
+
+    path = record_case(
+        "chat-basic",
+        model=model,
+        out=tmp_path,
+        provider="relay",
+        base_url=stub.url,
+        key_env=KEY_ENV,
+        environ={KEY_ENV: upstream.fake_key()},
+        today=TODAY,
+    )
+
+    assert path == tmp_path / "relay" / "vendor" / "small-model-1" / "chat-basic.2026-12-01.json"
+    recording = load_recording(path)
+    assert recording.meta.provider == "relay"
+    assert recording.meta.upstream_model == model
+    body = stub.seen[0].json()
+    assert isinstance(body, dict)
+    assert body["model"] == model
+    assert check.check_directory(tmp_path) == (1, [])
+    assert newest_recording(tmp_path, "relay", model, "chat-basic") == path
+
+
+def test_comment_and_keep_alive_lines_of_a_stream_are_kept(
+    stub: StubUpstream, tmp_path: Path
+) -> None:
+    data = upstream.stream_text(with_usage=True)
+    first, rest = data.split("\n\n", 1)
+    sent = ": PROCESSING\n\n" + first + "\n\n" + ": keep-alive\n\n" + ":\n\n" + rest
+    stub.will_answer(Canned(content_type="text/event-stream", body=sent.encode()))
+
+    path = _record(stub, tmp_path, "chat-stream-usage")
+
+    events = load_recording(path).response.events
+    assert events is not None
+    assert "".join(events) == sent
+    assert events[0] == ": PROCESSING\n\n"
+    assert events[2] == ": keep-alive\n\n"
+    assert events[3] == ":\n\n"
+    assert len(events) == 8
+    assert check.check_directory(tmp_path) == (1, [])

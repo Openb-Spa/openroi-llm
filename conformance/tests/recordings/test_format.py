@@ -10,6 +10,7 @@ import recording_factory as factory
 from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.recordings.format import (
     FORMAT_VERSION,
+    HAND_WRITTEN,
     META_FIELDS,
     RecordingFormatError,
     load_recording,
@@ -164,6 +165,14 @@ def test_a_response_with_neither_body_nor_events_is_an_error() -> None:
         (("meta",), "provider", "", "missing"),
         (("meta",), "provider", "open ai", "value"),
         (("meta",), "upstream_model", "../model", "value"),
+        (("meta",), "upstream_model", "vendor//model", "value"),
+        (("meta",), "upstream_model", "/vendor/model", "value"),
+        (("meta",), "upstream_model", "vendor/model/", "value"),
+        (("meta",), "upstream_model", "vendor/../model", "value"),
+        (("meta",), "upstream_model", "vendor/model:tag", "value"),
+        (("meta",), "provider", "vendor/relay", "value"),
+        (("meta",), "case", "chat/basic", "value"),
+        (("meta",), "recorder_version", "hand-written", "value"),
         (("meta",), "case", 7, "type"),
         (("meta",), "recorded_at", "30/11/2026", "value"),
         (("meta",), "recorded_at", "2026-02-30", "value"),
@@ -374,3 +383,51 @@ def test_a_case_whose_name_contains_a_dot_is_told_apart(tmp_path: Path) -> None:
 
     assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat") == plain
     assert newest_recording(tmp_path, "openai", factory.UPSTREAM_MODEL, "chat.v2") == dotted
+
+
+# Model names with a slash, and hand-written recordings.
+
+
+def test_a_model_name_may_hold_a_slash() -> None:
+    data = factory.non_streaming()
+    factory.section(data, "meta")["upstream_model"] = "vendor/small-model-1"
+
+    recording = parse_recording(data, source="case.json")
+
+    assert recording.meta.upstream_model == "vendor/small-model-1"
+    assert recording_relative_path(recording.meta) == (
+        "openai/vendor/small-model-1/chat-basic.2026-11-30.json"
+    )
+
+
+def test_the_newest_recording_is_found_under_a_model_name_with_a_slash(tmp_path: Path) -> None:
+    data = factory.non_streaming()
+    factory.section(data, "meta")["upstream_model"] = "vendor/small-model-1"
+    path = factory.write(tmp_path, data)
+
+    assert path.parent == tmp_path / "openai" / "vendor" / "small-model-1"
+    assert newest_recording(tmp_path, "openai", "vendor/small-model-1", "chat-basic") == path
+    assert newest_recording(tmp_path, "openai", "vendor", "chat-basic") is None
+
+
+def test_a_synthetic_fault_is_marked_as_written_by_hand() -> None:
+    data = factory.non_streaming()
+    meta = factory.section(data, "meta")
+    meta["synthetic_fault"] = True
+    meta["recorder_version"] = HAND_WRITTEN
+
+    recording = parse_recording(data, source="case.json")
+
+    assert HAND_WRITTEN == "hand-written"
+    assert recording.meta.synthetic_fault is True
+    assert recording.meta.recorder_version == "hand-written"
+
+
+def test_a_synthetic_fault_cannot_claim_a_recorder_made_it() -> None:
+    data = factory.non_streaming()
+    factory.section(data, "meta")["synthetic_fault"] = True
+
+    error = _error(data)
+
+    assert error.field == "$.meta.recorder_version"
+    assert error.problem == "value"

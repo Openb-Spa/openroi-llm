@@ -4,6 +4,26 @@ How wire recordings are made, reviewed and replaced. It applies to everything un
 
 The rules come from the Constitution (§1.9, §1.18, §2 "Wire recordings", §3) and from spec 001 (business rules 5, 6, 7, 10 and 11).
 
+## Providers
+
+Recordings are per provider. `provider` in the path and in the metadata names the service that was really called. A corpus recorded through a relay that speaks the OpenAI format is labelled with the relay's name, not with the name of the model's vendor, and a corpus recorded from another provider is added beside it, never in its place.
+
+The first corpus was recorded through OpenRouter with OpenAI models, under the provider name `openrouter`:
+
+```
+uv run python -m openroi_llm_conformance.recorder \
+  --case chat-basic \
+  --model openai/gpt-4o-mini-2024-07-18 \
+  --provider openrouter \
+  --base-url https://openrouter.ai/api/v1 \
+  --key-env OPENROUTER_API_KEY \
+  --out ../tests/fixtures/recorded
+```
+
+The embeddings case of that corpus uses `--model openai/text-embedding-3-small`. A corpus recorded directly from OpenAI can be added beside it under `openai`.
+
+A model name with a `/`, such as `vendor/model`, is passed to `--model` as it is. Its recordings go under `<provider>/vendor/model/`.
+
 ## Who records
 
 An Openb maintainer, with an Openb provider account opened for this purpose. Recordings are never made with a customer's account, with a personal account, or with an account that holds production data or fine-tuned models.
@@ -46,8 +66,7 @@ Notes on particular cases:
 
 - `chat-cached-prompt` sends the same request twice. The first response is discarded and never written. The second is recorded only if it reports cached tokens; otherwise nothing is written, and the case is run again.
 - `error-401` does not use your key. It sends the suite's synthetic key, because a provider repeats part of a rejected key in its error.
-- `models-list` has no model in its request, but its file still goes in a model directory. Pass the same `--model` as for the rest of the corpus you are recording, so that all the cases of one corpus sit in one directory.
-- `models-list` returns the account's model list. If the account owns models, their owner ids are account identifiers and the recorder refuses the result. Record this case with an account that owns none.
+- `models-list` is not part of the v1 corpus and is not recorded for it: its response is large, depends on the account, and no case of the catalog uses it. The recorder can still make it. If it is ever recorded, its file goes in the model directory of the rest of that corpus, and an account that owns models is refused, because their owner ids are account identifiers.
 
 ## When the recorder refuses
 
@@ -66,7 +85,7 @@ Every new recording is reviewed by an Openb maintainer in the PR that adds it. T
 3. The response holds no text that could come from a person or a customer.
 4. The metadata is right: provider, model, date, case, `synthetic_fault`.
 
-`synthetic_fault` recordings (429, 503, broken stream, timeout) are written by hand from a real recording, not made by the recorder. They get the same review, and the PR says which real recording each one was derived from.
+`synthetic_fault` recordings (429 and 503) are written by hand after the envelope of a real recorded error, not made by the recorder. Their `recorder_version` is `hand-written`. They get the same review, and the PR says which real recording each one was derived from. A broken stream and a timeout are not recordings: the fake provider produces them from a real streaming recording.
 
 ## Re-recording
 

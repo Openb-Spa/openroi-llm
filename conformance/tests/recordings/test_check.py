@@ -726,3 +726,29 @@ def test_the_command_exits_two_when_the_directory_does_not_exist(
 ) -> None:
     assert check.main([str(tmp_path / "missing")]) == 2
     assert "is not a directory" in capsys.readouterr().err
+
+
+# Model names with a slash.
+
+
+def test_a_recording_under_a_model_name_with_a_slash_passes(tmp_path: Path) -> None:
+    data = factory.non_streaming()
+    factory.section(data, "meta")["upstream_model"] = "vendor/small-model-1"
+    factory.section(data, "request", "body")["model"] = "vendor/small-model-1"
+    factory.write(tmp_path, data)
+
+    assert check.check_directory(tmp_path) == (1, [])
+
+
+def test_a_slash_model_stored_under_an_encoded_directory_is_rejected(tmp_path: Path) -> None:
+    data = factory.non_streaming()
+    factory.section(data, "meta")["upstream_model"] = "vendor/small-model-1"
+    factory.section(data, "request", "body")["model"] = "vendor/small-model-1"
+    path = factory.write(tmp_path, data)
+    flat = tmp_path / "openai" / "vendor__small-model-1"
+    flat.mkdir()
+    path.rename(flat / path.name)
+
+    _, findings = check.check_directory(tmp_path)
+
+    assert [f.rule for f in findings] == [check.RULE_PATH_MISMATCH]

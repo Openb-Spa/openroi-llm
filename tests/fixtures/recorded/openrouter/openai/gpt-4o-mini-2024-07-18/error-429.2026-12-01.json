@@ -1,0 +1,49 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "error-429",
+    "recorder_version": "hand-written",
+    "prompt_id": "chat-basic",
+    "synthetic_fault": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "Which is heavier: a crate of forty glass marbles or one glass marble?"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "content-type": "application/json",
+      "retry-after": "2"
+    },
+    "body": {
+      "error": {
+        "message": "Rate limit exceeded",
+        "code": 429,
+        "metadata": {
+          "provider_name": null
+        }
+      }
+    }
+  }
+}

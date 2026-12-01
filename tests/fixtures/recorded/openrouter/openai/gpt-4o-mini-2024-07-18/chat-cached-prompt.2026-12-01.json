@@ -1,0 +1,85 @@
+{
+  "meta": {
+    "format_version": 1,
+    "provider": "openrouter",
+    "upstream_model": "openai/gpt-4o-mini-2024-07-18",
+    "recorded_at": "2026-12-01",
+    "case": "chat-cached-prompt",
+    "recorder_version": "0.1.0.dev0",
+    "prompt_id": "chat-cache-prefix",
+    "synthetic_fault": false
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {
+      "accept": "application/json",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a test fixture for a conformance suite. Below is the inventory of an imaginary warehouse. Answer questions about it in one short sentence.\n\nShelf 001 holds 9 green boxes of brass buttons.\nShelf 002 holds 16 amber jars of tin whistles.\nShelf 003 holds 23 grey sacks of rope coils.\nShelf 004 holds 7 white trays of wooden spoons.\nShelf 005 holds 14 violet crates of cotton ribbons.\nShelf 006 holds 21 copper boxes of wax candles.\nShelf 007 holds 5 teal jars of paper lanterns.\nShelf 008 holds 12 blue sacks of clay tiles.\nShelf 009 holds 19 green trays of cork stoppers.\nShelf 010 holds 3 amber crates of glass marbles.\nShelf 011 holds 10 grey boxes of brass buttons.\nShelf 012 holds 17 white jars of tin whistles.\nShelf 013 holds 24 violet sacks of rope coils.\nShelf 014 holds 8 copper trays of wooden spoons.\nShelf 015 holds 15 teal crates of cotton ribbons.\nShelf 016 holds 22 blue boxes of wax candles.\nShelf 017 holds 6 green jars of paper lanterns.\nShelf 018 holds 13 amber sacks of clay tiles.\nShelf 019 holds 20 grey trays of cork stoppers.\nShelf 020 holds 4 white crates of glass marbles.\nShelf 021 holds 11 violet boxes of brass buttons.\nShelf 022 holds 18 copper jars of tin whistles.\nShelf 023 holds 2 teal sacks of rope coils.\nShelf 024 holds 9 blue trays of wooden spoons.\nShelf 025 holds 16 green crates of cotton ribbons.\nShelf 026 holds 23 amber boxes of wax candles.\nShelf 027 holds 7 grey jars of paper lanterns.\nShelf 028 holds 14 white sacks of clay tiles.\nShelf 029 holds 21 violet trays of cork stoppers.\nShelf 030 holds 5 copper crates of glass marbles.\nShelf 031 holds 12 teal boxes of brass buttons.\nShelf 032 holds 19 blue jars of tin whistles.\nShelf 033 holds 3 green sacks of rope coils.\nShelf 034 holds 10 amber trays of wooden spoons.\nShelf 035 holds 17 grey crates of cotton ribbons.\nShelf 036 holds 24 white boxes of wax candles.\nShelf 037 holds 8 violet jars of paper lanterns.\nShelf 038 holds 15 copper sacks of clay tiles.\nShelf 039 holds 22 teal trays of cork stoppers.\nShelf 040 holds 6 blue crates of glass marbles.\nShelf 041 holds 13 green boxes of brass buttons.\nShelf 042 holds 20 amber jars of tin whistles.\nShelf 043 holds 4 grey sacks of rope coils.\nShelf 044 holds 11 white trays of wooden spoons.\nShelf 045 holds 18 violet crates of cotton ribbons.\nShelf 046 holds 2 copper boxes of wax candles.\nShelf 047 holds 9 teal jars of paper lanterns.\nShelf 048 holds 16 blue sacks of clay tiles.\nShelf 049 holds 23 green trays of cork stoppers.\nShelf 050 holds 7 amber crates of glass marbles.\nShelf 051 holds 14 grey boxes of brass buttons.\nShelf 052 holds 21 white jars of tin whistles.\nShelf 053 holds 5 violet sacks of rope coils.\nShelf 054 holds 12 copper trays of wooden spoons.\nShelf 055 holds 19 teal crates of cotton ribbons.\nShelf 056 holds 3 blue boxes of wax candles.\nShelf 057 holds 10 green jars of paper lanterns.\nShelf 058 holds 17 amber sacks of clay tiles.\nShelf 059 holds 24 grey trays of cork stoppers.\nShelf 060 holds 8 white crates of glass marbles.\nShelf 061 holds 15 violet boxes of brass buttons.\nShelf 062 holds 22 copper jars of tin whistles.\nShelf 063 holds 6 teal sacks of rope coils.\nShelf 064 holds 13 blue trays of wooden spoons.\nShelf 065 holds 20 green crates of cotton ribbons.\nShelf 066 holds 4 amber boxes of wax candles.\nShelf 067 holds 11 grey jars of paper lanterns.\nShelf 068 holds 18 white sacks of clay tiles.\nShelf 069 holds 2 violet trays of cork stoppers.\nShelf 070 holds 9 copper crates of glass marbles.\nShelf 071 holds 16 teal boxes of brass buttons.\nShelf 072 holds 23 blue jars of tin whistles.\nShelf 073 holds 7 green sacks of rope coils.\nShelf 074 holds 14 amber trays of wooden spoons.\nShelf 075 holds 21 grey crates of cotton ribbons.\nShelf 076 holds 5 white boxes of wax candles.\nShelf 077 holds 12 violet jars of paper lanterns.\nShelf 078 holds 19 copper sacks of clay tiles.\nShelf 079 holds 3 teal trays of cork stoppers.\nShelf 080 holds 10 blue crates of glass marbles.\nShelf 081 holds 17 green boxes of brass buttons.\nShelf 082 holds 24 amber jars of tin whistles.\nShelf 083 holds 8 grey sacks of rope coils.\nShelf 084 holds 15 white trays of wooden spoons.\nShelf 085 holds 22 violet crates of cotton ribbons.\nShelf 086 holds 6 copper boxes of wax candles.\nShelf 087 holds 13 teal jars of paper lanterns.\nShelf 088 holds 20 blue sacks of clay tiles.\nShelf 089 holds 4 green trays of cork stoppers.\nShelf 090 holds 11 amber crates of glass marbles.\nShelf 091 holds 18 grey boxes of brass buttons.\nShelf 092 holds 2 white jars of tin whistles.\nShelf 093 holds 9 violet sacks of rope coils.\nShelf 094 holds 16 copper trays of wooden spoons.\nShelf 095 holds 23 teal crates of cotton ribbons.\nShelf 096 holds 7 blue boxes of wax candles.\nShelf 097 holds 14 green jars of paper lanterns.\nShelf 098 holds 21 amber sacks of clay tiles.\nShelf 099 holds 5 grey trays of cork stoppers.\nShelf 100 holds 12 white crates of glass marbles.\nShelf 101 holds 19 violet boxes of brass buttons.\nShelf 102 holds 3 copper jars of tin whistles.\nShelf 103 holds 10 teal sacks of rope coils.\nShelf 104 holds 17 blue trays of wooden spoons.\nShelf 105 holds 24 green crates of cotton ribbons.\nShelf 106 holds 8 amber boxes of wax candles.\nShelf 107 holds 15 grey jars of paper lanterns.\nShelf 108 holds 22 white sacks of clay tiles.\nShelf 109 holds 6 violet trays of cork stoppers.\nShelf 110 holds 13 copper crates of glass marbles.\nShelf 111 holds 20 teal boxes of brass buttons.\nShelf 112 holds 4 blue jars of tin whistles.\nShelf 113 holds 11 green sacks of rope coils.\nShelf 114 holds 18 amber trays of wooden spoons.\nShelf 115 holds 2 grey crates of cotton ribbons.\nShelf 116 holds 9 white boxes of wax candles.\nShelf 117 holds 16 violet jars of paper lanterns.\nShelf 118 holds 23 copper sacks of clay tiles.\nShelf 119 holds 7 teal trays of cork stoppers.\nShelf 120 holds 14 blue crates of glass marbles.\nShelf 121 holds 21 green boxes of brass buttons.\nShelf 122 holds 5 amber jars of tin whistles.\nShelf 123 holds 12 grey sacks of rope coils.\nShelf 124 holds 19 white trays of wooden spoons.\nShelf 125 holds 3 violet crates of cotton ribbons.\nShelf 126 holds 10 copper boxes of wax candles.\nShelf 127 holds 17 teal jars of paper lanterns.\nShelf 128 holds 24 blue sacks of clay tiles.\nShelf 129 holds 8 green trays of cork stoppers.\nShelf 130 holds 15 amber crates of glass marbles.\nShelf 131 holds 22 grey boxes of brass buttons.\nShelf 132 holds 6 white jars of tin whistles.\nShelf 133 holds 13 violet sacks of rope coils.\nShelf 134 holds 20 copper trays of wooden spoons.\nShelf 135 holds 4 teal crates of cotton ribbons.\nShelf 136 holds 11 blue boxes of wax candles.\nShelf 137 holds 18 green jars of paper lanterns.\nShelf 138 holds 2 amber sacks of clay tiles.\nShelf 139 holds 9 grey trays of cork stoppers.\nShelf 140 holds 16 white crates of glass marbles.\nShelf 141 holds 23 violet boxes of brass buttons.\nShelf 142 holds 7 copper jars of tin whistles.\nShelf 143 holds 14 teal sacks of rope coils.\nShelf 144 holds 21 blue trays of wooden spoons.\nShelf 145 holds 5 green crates of cotton ribbons.\nShelf 146 holds 12 amber boxes of wax candles.\nShelf 147 holds 19 grey jars of paper lanterns.\nShelf 148 holds 3 white sacks of clay tiles.\nShelf 149 holds 10 violet trays of cork stoppers.\nShelf 150 holds 17 copper crates of glass marbles.\nShelf 151 holds 24 teal boxes of brass buttons.\nShelf 152 holds 8 blue jars of tin whistles.\nShelf 153 holds 15 green sacks of rope coils.\nShelf 154 holds 22 amber trays of wooden spoons.\nShelf 155 holds 6 grey crates of cotton ribbons.\nShelf 156 holds 13 white boxes of wax candles.\nShelf 157 holds 20 violet jars of paper lanterns.\nShelf 158 holds 4 copper sacks of clay tiles.\nShelf 159 holds 11 teal trays of cork stoppers.\nShelf 160 holds 18 blue crates of glass marbles.\nShelf 161 holds 2 green boxes of brass buttons.\nShelf 162 holds 9 amber jars of tin whistles.\nShelf 163 holds 16 grey sacks of rope coils.\nShelf 164 holds 23 white trays of wooden spoons.\nShelf 165 holds 7 violet crates of cotton ribbons.\nShelf 166 holds 14 copper boxes of wax candles.\nShelf 167 holds 21 teal jars of paper lanterns.\nShelf 168 holds 5 blue sacks of clay tiles.\nShelf 169 holds 12 green trays of cork stoppers.\nShelf 170 holds 19 amber crates of glass marbles.\nShelf 171 holds 3 grey boxes of brass buttons.\nShelf 172 holds 10 white jars of tin whistles.\nShelf 173 holds 17 violet sacks of rope coils.\nShelf 174 holds 24 copper trays of wooden spoons.\nShelf 175 holds 8 teal crates of cotton ribbons.\nShelf 176 holds 15 blue boxes of wax candles.\nShelf 177 holds 22 green jars of paper lanterns.\nShelf 178 holds 6 amber sacks of clay tiles.\nShelf 179 holds 13 grey trays of cork stoppers.\nShelf 180 holds 20 white crates of glass marbles.\n"
+        },
+        {
+          "role": "user",
+          "content": "What does shelf 042 hold?"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "gen-1796087109-V2mHu9Wk5F73IAxkKqVG",
+      "object": "chat.completion",
+      "created": 1796087109,
+      "model": "openai/gpt-4o-mini-2024-07-18",
+      "provider": "OpenAI",
+      "system_fingerprint": "fp_08601e1abf",
+      "service_tier": "default",
+      "choices": [
+        {
+          "index": 0,
+          "logprobs": null,
+          "finish_reason": "stop",
+          "native_finish_reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": "Shelf 042 holds 20 amber jars of tin whistles.",
+            "refusal": null,
+            "reasoning": null
+          }
+        }
+      ],
+      "usage": {
+        "prompt_tokens": 2279,
+        "completion_tokens": 12,
+        "total_tokens": 2291,
+        "cost": 0.00018585,
+        "is_byok": false,
+        "prompt_tokens_details": {
+          "cached_tokens": 2176,
+          "cache_write_tokens": 0,
+          "audio_tokens": 0,
+          "video_tokens": 0
+        },
+        "cost_details": {
+          "upstream_inference_cost": 0.00018585,
+          "upstream_inference_prompt_cost": 0.00017865,
+          "upstream_inference_completions_cost": 7.2e-06
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0,
+          "image_tokens": 0,
+          "audio_tokens": 0
+        }
+      }
+    }
+  }
+}

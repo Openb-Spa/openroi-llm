@@ -43,14 +43,20 @@ from openroi_llm_conformance.recordings.check import (
     Finding,
     check_recording_text,
 )
-from openroi_llm_conformance.recordings.format import FORMAT_VERSION, recording_file_name
+from openroi_llm_conformance.recordings.format import (
+    FORMAT_VERSION,
+    MODEL_NAME,
+    recording_file_name,
+)
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_KEY_ENV = "OPENAI_API_KEY"
 DEFAULT_PROVIDER = "openai"
 DEFAULT_TIMEOUT_SECONDS = 60.0
 CONNECT_TIMEOUT_SECONDS = 10.0
-USER_AGENT = f"openroi-llm-conformance-recorder/{__version__}"
+# A neutral client name. The request carries nothing that names this project:
+# no attribution headers, and a user agent that says only what kind of client it is.
+USER_AGENT = "conformance-recorder"
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -239,11 +245,15 @@ def record_case(
     case = CASES.get(case_id)
     if case is None:
         raise RecorderError("unknown case; list the cases with --list-cases")
-    for name, value in (("model", model), ("provider", provider)):
-        if not _SLUG.fullmatch(value):
-            raise RecorderError(
-                f"the {name} must use only letters, digits, '.', '_' and '-', and start with one"
-            )
+    if not _SLUG.fullmatch(provider):
+        raise RecorderError(
+            "the provider must use only letters, digits, '.', '_' and '-', and start with one"
+        )
+    if not MODEL_NAME.fullmatch(model):
+        raise RecorderError(
+            "the model must be one or more names joined by '/', each using only letters, "
+            "digits, '.', '_' and '-'"
+        )
     if not out.is_dir():
         raise RecorderError("the output directory does not exist")
     recorded_at = today or datetime.now(UTC).date()
@@ -271,6 +281,8 @@ def record_case(
                 raise RecordingRefusedError(
                     f"case {case.id}: the first of its two requests answered {warm_up.status}"
                 )
+            # The second request carries nothing from the first answer: no cookie.
+            client.cookies.clear()
         received = _send(client, case, url, body, key)
 
     section = _response_section(received)

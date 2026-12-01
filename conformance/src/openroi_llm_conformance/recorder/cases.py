@@ -124,7 +124,7 @@ CASES: Mapping[str, Case] = MappingProxyType(
                 "Embeddings.",
                 "/embeddings",
                 "embeddings-basic",
-                {"encoding_format": "float"},
+                {"encoding_format": "float", "dimensions": 8},
             ),
             _case("models-list", "Model list.", "/models", "none", method="GET"),
             _case(
@@ -137,10 +137,10 @@ CASES: Mapping[str, Case] = MappingProxyType(
             ),
             _case(
                 "error-400",
-                "Invalid request: a negative token limit.",
+                "Invalid request: a temperature above the allowed range.",
                 _CHAT,
                 "chat-basic",
-                {"max_tokens": -1},
+                {"temperature": 9},
                 expected_status=400,
             ),
         )
