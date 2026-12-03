@@ -4,11 +4,12 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**The Constitution is in force.** There is no code yet. The first spec, the conformance suite, is approved.
+**The Constitution is in force, and the conformance suite exists.** The engine itself has no code yet.
 
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
 - [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. Tentative modules, decisions made (section 4) and pending decisions (section 5).
-- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, is **Approved**.
+- [`conformance/README.md`](conformance/README.md): the conformance suite, a separate package that checks tenant isolation, usage counting and declared failures of any OpenAI-compatible gateway. How to run it and how to write a target profile.
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, is **Closed**.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
 ## Goals
@@ -21,4 +22,4 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## How work happens
 
-Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Spec 001 is approved; its code starts once its implementation plan is approved and committed.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Spec 001 is closed.

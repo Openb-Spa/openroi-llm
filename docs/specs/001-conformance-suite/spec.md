@@ -1,8 +1,8 @@
 # 001 — Conformance suite and wire recordings
 
-**Status:** Approved by the General Manager on 2026-11-30. Written that day from the Think in `think.md`, with its open questions answered by the General Manager.
+**Status:** Closed on 2026-12-01: implemented in steps 0 to 11 of `implementation-plan.md`, each merged through its own pull request, with every acceptance criterion checked. Approved by the General Manager on 2026-11-30. Written that day from the Think in `think.md`, with its open questions answered by the General Manager.
 
-**Package:** `openroi-llm-conformance`, in this repository under `conformance/` (P-11, to be recorded as ADR-010).
+**Package:** `openroi-llm-conformance`, in this repository under `conformance/` (P-11, recorded as ADR-010). How to run it and write a profile: `conformance/README.md`.
 
 ## Purpose
 
@@ -247,11 +247,11 @@ How each declared-failure case is judged:
 - [x] The recording checker rejects each defect listed in business rule 6, and runs in CI over `tests/fixtures/recorded/`
 - [x] The first OpenAI-format corpus is recorded, checked and reviewed: non-streaming, streaming with and without `include_usage`, streamed tool call, cached prompt, embeddings, 401 and 400; `synthetic_fault` files for 429 and 503
 - [x] The fake provider replays streaming events byte for byte and non-streaming bodies as equivalent JSON, injects faults per credential and logs every request
-- [ ] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
+- [x] Every case in ISO, USG and ERR-1 to ERR-5 passes against the correct toy gateway and fails against its broken toy
 - [x] The report follows version 1 and carries no prompt text for passing cases
-- [ ] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
-- [ ] Coverage of the package is at least 80%
-- [ ] This spec and the index are updated
+- [x] `docs/runbooks/recording.md` and `conformance/README.md` (running the suite, writing a profile) exist
+- [x] Coverage of the package is at least 80%
+- [x] This spec and the index are updated
 
 ## Out of scope
 

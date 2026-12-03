@@ -1,6 +1,6 @@
 # Implementation plan — 001 Conformance suite and wire recordings
 
-**Status:** Approved by the General Manager on 2026-11-30, together with `spec.md`. No source code is written before this plan is committed (PAD §6).
+**Status:** Closed on 2026-12-01: steps 0 to 11 are done and merged. Approved by the General Manager on 2026-11-30, together with `spec.md`. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-11-30.
 
