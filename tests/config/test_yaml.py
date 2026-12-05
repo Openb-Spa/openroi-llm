@@ -9,7 +9,7 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 from openroi_llm.config import ConfigError, load_config
-from openroi_llm.config._yaml import YamlRefused, parse_yaml
+from openroi_llm.config._yaml import YamlRefused, _StrictSafeLoader, parse_yaml
 from tests.config.support import CANARY, ENVIRON, LITERAL, assert_no_canary
 
 
@@ -123,3 +123,12 @@ def test_a_yaml_error_without_a_position_in_load_config(
 
 def test_a_byte_order_mark_is_read(tmp_path: Path) -> None:
     assert parse_yaml("﻿a: b\n") == {"a": "b"}
+
+
+def test_the_loader_constructs_only_what_the_safe_loader_does() -> None:
+    """ADR-024: a SafeLoader subclass that adds refusals and nothing else."""
+    assert issubclass(_StrictSafeLoader, yaml.SafeLoader)
+    for unsafe in (yaml.FullLoader, yaml.UnsafeLoader, yaml.Loader):
+        assert not issubclass(_StrictSafeLoader, unsafe)
+    assert _StrictSafeLoader.yaml_constructors == yaml.SafeLoader.yaml_constructors
+    assert _StrictSafeLoader.yaml_multi_constructors == yaml.SafeLoader.yaml_multi_constructors
