@@ -94,7 +94,9 @@ The destination is always the deployment's `api_base`. Nothing in the request ca
 
 Any other answer with a status from 200 to 299 is relayed as a plain response.
 
-**End of a stream.** A stream the provider closes without `data: [DONE]` is relayed as it came, with nothing added, and the call is recorded with outcome `upstream_stream_error`. A provider's error event (exception 3) gives the same outcome. A provider that never sends `[DONE]` has every stream recorded that way; this is a known limit.
+**Events.** The engine splits the provider's stream into events at blank lines, a line ending with CRLF, LF or CR as the server-sent events format allows, and relays each event as the exact bytes received. One event is at most 1 MiB, its terminator included; a larger one is handled as a stream that broke. An event is read only when, apart from comment lines, it has exactly one `data` field and no other field, and that field is `[DONE]` or a JSON object in UTF-8. Any other event (several `data` lines, an `event` or `id` field, a byte order mark, data that is not JSON) is relayed unchanged and not read: exceptions 1 and 3 do not apply to it, and its usage is not counted. Of a provider's error event (exception 3) the engine reads only the error's `code` and `type`.
+
+**End of a stream.** A stream the provider closes without `data: [DONE]` is relayed as it came, with nothing added, bytes after the last complete event included, and the call is recorded with outcome `upstream_stream_error`. A provider's error event (exception 3) gives the same outcome. A provider that never sends `[DONE]` has every stream recorded that way; this is a known limit.
 
 **Timeouts.** Each deployment has `timeout` seconds. It bounds the wait for the provider's status and headers, and then each wait for the next bytes of the body, streaming or not. A body that stops arriving on a call that is not streaming is answered 504 `upstream_timeout`. A provider that keeps sending comments keeps the stream alive; this is a known limit.
 
@@ -167,6 +169,13 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 | `output` | `completion_tokens` − `reasoning`, or 0 for embeddings |
 
 A block without a whole `prompt_tokens`, a chat block without a whole `completion_tokens`, or one whose arithmetic goes negative, gives `usage: null` and `usage_error: "inconsistent"`, with `raw_usage` kept. The engine never estimates a count, and never prices a call (P-12): a provider's `cost` stays inside `raw_usage`.
+
+**Reading the usage,** where the rules above leave a choice (each the stricter reading):
+
+- `raw_usage` is, for an answer that is not streamed, the body's `usage`; for a stream, the `usage` of the last event that carries one, whatever else that event holds. A `usage` that is null or not a JSON object counts as absent.
+- A count is whole when it is a JSON integer, zero or more: never a boolean or a number with a fraction, `3.0` included. A negative count is inconsistent.
+- A details object (`prompt_tokens_details`, `completion_tokens_details`) or a detail count that is absent or null counts as 0. One of any other kind makes the block inconsistent; it is not read as 0.
+- For embeddings, `output` and `reasoning` are 0 and the completion fields are not read: they stay in `raw_usage`.
 
 **The sink.** A JSON Lines file, one line per call, appended and flushed when the call ends, written off the event loop through a bounded queue. When the queue is full the call waits: a lost line is a lost usage count. The queue is drained at shutdown. A write error is logged with the call id and the sink keeps trying with the next event. `format` chooses what is written:
 

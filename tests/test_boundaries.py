@@ -7,6 +7,8 @@
   (the secret type, the tenant's name rule, the step reference), and ``core/``
   names the shapes it reads instead (``TenantCredentials``), so the two never
   import each other in a cycle.
+- **Usage reads only what it is given**: ``usage/`` imports nothing from
+  ``config/`` or ``providers/``.
 - **One module reads YAML** (ADR-024): only ``config/_yaml.py`` imports ``yaml``.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
@@ -29,7 +31,10 @@ PACKAGE = "openroi_llm"
 CORE_LAYERS = frozenset({"core", "providers", "usage", "config"})
 FORBIDDEN_IN_CORE = ("openroi_llm.server", "uvicorn")
 FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
-FORBIDDEN_BY_LAYER = {"core": ("openroi_llm.config",)}
+FORBIDDEN_BY_LAYER = {
+    "core": ("openroi_llm.config",),
+    "usage": ("openroi_llm.config", "openroi_llm.providers"),
+}
 YAML_MODULE = "openroi_llm.config._yaml"
 
 _DYNAMIC_IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
@@ -145,6 +150,9 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm/server/app.py": "import uvicorn\nfrom openroi_llm_conformance import x\n",
             "openroi_llm/core/steps.py": "from ..config.model import Tenant\n",
             "openroi_llm/core/loads.py": "from yaml import safe_load\n",
+            "openroi_llm/usage/counts.py": (
+                "from ..providers import openai\nimport openroi_llm.config\n"
+            ),
         },
     )
     assert violations(tmp_path) == {
@@ -159,6 +167,11 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm.config.model.Tenant",
         ],
         "openroi_llm/core/loads.py": ["yaml", "yaml.safe_load"],
+        "openroi_llm/usage/counts.py": [
+            "openroi_llm.providers",
+            "openroi_llm.providers.openai",
+            "openroi_llm.config",
+        ],
     }
 
 
