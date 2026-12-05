@@ -1,6 +1,6 @@
 # Implementation plan — 002 OpenAI-format pass-through engine
 
-**Status:** Draft, for review by the General Manager. No source code is written before this plan is approved and committed (PAD §6).
+**Status:** Approved by the General Manager on 2026-12-05, together with `spec.md`. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-05.
 
