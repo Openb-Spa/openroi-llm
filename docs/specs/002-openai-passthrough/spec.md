@@ -1,6 +1,6 @@
 # 002 — OpenAI-format pass-through engine
 
-**Status:** Draft, 2026-12-05. Written from the Think in `think.md`, whose open questions the General Manager answered on 2026-12-04, each with the recommended option.
+**Status:** Approved by the General Manager on 2026-12-04. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each, and revised in review the same day.
 
 **Package:** `openroi-llm`, at the root of this repository (`pyproject.toml`, `src/openroi_llm/`, `tests/`). The conformance suite stays in `conformance/` (ADR-010).
 
