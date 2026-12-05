@@ -85,6 +85,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-017 [2026-12-05] The project license is Apache 2.0.** Decided by the General Manager in spec 002 (Q-1). Reason: it is permissive, carries an explicit patent grant, and is compatible with every dependency approved so far. Consequences: a `LICENSE` file at the repository root, and the license field in both packages, the engine's and the conformance suite's (spec 002, plan step 1). Closes P-1.
 - **ADR-018 [2026-12-05] The engine's package and its tools.** The engine is the package `openroi-llm`, at the repository root: `pyproject.toml`, `src/openroi_llm/`, `tests/` (beside `tests/fixtures/recorded/`), and a `uv.lock` with a hash for every package (Constitution §1.19). It uses the same build backend and tools as the conformance suite: `flit_core` (ADR-013), `uv` (ADR-014), `ruff`, `mypy` and `pytest-cov` (ADR-015), and `pytest` (ADR-011), which for the engine is a development tool, not a runtime dependency. The conformance suite is a development dependency of the engine, installed from its path, so that the engine's tests can run it. The rule stays one-way: the suite never imports the engine, and nothing in the engine's `src/` imports the suite; a test enforces each direction. Decided in spec 002. Licenses: as in those ADRs.
 - **ADR-019 [2026-12-05] `httpx` is the engine's HTTP client.** It reuses the choice of ADR-012, and no reason was found to depart from it (P-5). It is used so that nothing but the configuration chooses a destination or a credential, and nothing is shared between tenants (Constitution §1.10 to §1.12): `trust_env` off, so no proxy or `.netrc` comes from the environment; no cookie kept; redirects never followed; `accept-encoding: identity`, so the engine relays what the provider sent; and one client per tenant and upstream origin, each with its own connection pool. Decided in spec 002. License: BSD-3-Clause.
+- **ADR-020 [2026-12-05] `uvicorn`, without extras, is the engine's ASGI server, and the engine uses no ASGI framework.** Only the command that starts the server imports it; `core/` never does. The server layer speaks the ASGI interface directly: three routes and streaming do not need a framework, and a framework would be one more layer that could buffer a stream. Reason: a small base install, pure Python, widely used. Without extras its runtime dependencies are `click` and `h11` only, and `h11` already comes with `httpx`: checked with `uv pip compile` for Python 3.12 on Linux, Windows and macOS (`uvicorn` 0.55.0). The `standard` extra is not used. Alternatives considered: `hypercorn` (more dependencies) and `granian` (compiled, harder to audit). Decided in spec 002 (Q-4, P-5). License: BSD-3-Clause.
 
 ## 5. Pending decisions
 
@@ -122,17 +123,19 @@ P-11 was settled for the conformance suite by ADR-010.
 | `pytest-cov` | Conformance suite and engine, development | MIT | ADR-015, ADR-018 |
 | `actions/checkout` | Continuous integration | MIT | ADR-016 |
 | `astral-sh/setup-uv` | Continuous integration | MIT | ADR-016 |
+| `uvicorn` | Engine, ASGI server | BSD-3-Clause | ADR-020 |
 
-Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock`, and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
+Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock` and, for the engine, in the root `uv.lock` (ADR-018), and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
 
-Runtime, through `pytest` and `httpx`:
+Runtime, through `pytest`, `httpx` and `uvicorn`:
 
 | Package | Through | License |
 |---|---|---|
 | `anyio` | `httpx` | MIT |
 | `certifi` | `httpx` | MPL-2.0 |
+| `click` | `uvicorn` | BSD-3-Clause |
 | `colorama` | `pytest`, on Windows only | BSD |
-| `h11` | `httpx` | MIT |
+| `h11` | `httpx`, `uvicorn` | MIT |
 | `httpcore` | `httpx` | BSD-3-Clause |
 | `idna` | `httpx` | BSD-3-Clause |
 | `iniconfig` | `pytest` | MIT |
