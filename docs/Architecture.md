@@ -37,7 +37,7 @@ OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embed
 
 ### 2.2 Extension points
 
-Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too.
+Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too. The first two steps, `authenticate` and `credentials`, are version 1 of the contract (ADR-022, spec 002).
 
 ### 2.3 Provider adapter interface
 
@@ -87,6 +87,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-019 [2026-12-05] `httpx` is the engine's HTTP client.** It reuses the choice of ADR-012, and no reason was found to depart from it (P-5). It is used so that nothing but the configuration chooses a destination or a credential, and nothing is shared between tenants (Constitution §1.10 to §1.12): `trust_env` off, so no proxy or `.netrc` comes from the environment; no cookie kept; redirects never followed; `accept-encoding: identity`, so the engine relays what the provider sent; and one client per tenant and upstream origin, each with its own connection pool. Decided in spec 002. License: BSD-3-Clause.
 - **ADR-020 [2026-12-05] `uvicorn`, without extras, is the engine's ASGI server, and the engine uses no ASGI framework.** Only the command that starts the server imports it; `core/` never does. The server layer speaks the ASGI interface directly: three routes and streaming do not need a framework, and a framework would be one more layer that could buffer a stream. Reason: a small base install, pure Python, widely used. Without extras its runtime dependencies are `click` and `h11` only, and `h11` already comes with `httpx`: checked with `uv pip compile` for Python 3.12 on Linux, Windows and macOS (`uvicorn` 0.55.0). The `standard` extra is not used. Alternatives considered: `hypercorn` (more dependencies) and `granian` (compiled, harder to audit). Decided in spec 002 (Q-4, P-5). License: BSD-3-Clause.
 - **ADR-021 [2026-12-05] `PyYAML` reads the configuration, and the engine uses no validation library.** The configuration is read with `yaml.safe_load` only. Reason: ADR-007 promises a documented subset of `litellm_config.yaml`, and the compatibility promise starts with the first file an operator writes. The engine's loaders are strict and of the project's own, as the suite's profile loader is: an unknown key is an error, and no validation library is added. `PyYAML` has no runtime dependencies: checked with `uv pip compile` for Python 3.12 on Linux and Windows (`PyYAML` 6.0.4). Alternative considered: `ruamel.yaml` (larger). Decided in spec 002 (Q-5, Q-6). Closes P-5, with ADR-019 and ADR-020. License: MIT.
+- **ADR-022 [2026-12-05] Steps contract, version 1.** The first two steps of the extension contract, as spec 002 defines them: `authenticate`, which turns a client credential into a tenant context, and `credentials`, which gives the upstream credential for that tenant and the chosen deployment. Each fails closed and declares a time budget (Constitution §1.13). The built-in implementations read a static tenant table from the configuration; an operator replaces them by naming an importable object. Reason: §1.9 asks for the provider key per call from an extension point, so even the first engine needs these two steps. The other steps, fail-open, ERR-6 and the hooks adapter stay in P-2. Decided in spec 002 (Q-2).
 
 ## 5. Pending decisions
 
@@ -94,7 +95,7 @@ These are not ADRs yet.
 
 | # | Topic | Proposal |
 |---|---|---|
-| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
+| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | Steps `authenticate` and `credentials` fixed by ADR-022; the other steps, fail-open and the hooks adapter outside the core remain |
 | P-3 | Schema of the per-call event | The project's own, and generic |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
