@@ -200,11 +200,23 @@ openroi_llm:
 ```
 
 - `litellm_params.model` must start with `openai/`; the rest, slashes included, is the upstream model. `api_base` is required in this spec. It is an `http` or `https` URL with no userinfo, query or fragment, so that it holds no secret and can be written to events and logs. `litellm_params.api_key` is not accepted: no credential is shared between tenants. `model_name` values are all different.
-- Every credential, and the proxy, is written `os.environ/NAME`. A literal value is refused, and so is a variable that is not set at start; the error names the variable, never its value.
+- Every credential, and the proxy, is written `os.environ/NAME`. A literal value is refused, and so is a variable that is not set at start or is empty; the error names the variable, never its value.
 - Tenant names are all different, and so are all credential values across tenants, client and upstream: no credential is shared between tenants. Every tenant has an upstream credential for every configured model, by its name or through `"*"`; a missing one stops the start. At least one tenant is required unless both steps are replaced.
 - A relative path is taken from the configuration file's directory.
+- `timeout` is a number of seconds greater than 0; it bounds each wait (see the pass-through's timeouts). LiteLLM's documentation describes its own `timeout` in `litellm_params` as the maximum time for the complete response, with a separate `stream_timeout` for the first chunk of a stream, and states no default for it: when a deployment sets none, the proxy-wide `litellm_settings.request_timeout` applies, 6000 seconds unless set ([LiteLLM, timeouts](https://docs.litellm.ai/docs/proxy/timeout); [LiteLLM, all settings](https://docs.litellm.ai/docs/proxy/config_settings); read on 2026-12-05). For a call that is not streamed, the same number can therefore let it run longer here than under LiteLLM.
 - The file is read once, at start. Reloading is out of scope.
 - The strict loader also refuses the sections of `litellm_config.yaml` this version does not read (`router_settings`, `litellm_settings`, `general_settings`), so an existing LiteLLM file does not start the engine unchanged. Reading more of it later is a compatible change. Whether other tools accept the `openroi_llm` section in a file they also read has not been verified.
+
+**What the loader accepts,** where the rules above leave a choice; each is the stricter reading, and widening one later is a compatible change:
+
+- The file is UTF-8 and holds one YAML document. Anchors, aliases, merge keys (`<<`) and a key written twice in one mapping are refused.
+- The top level holds exactly `model_list` and `openroi_llm`. `model_list` has at least one entry; each entry holds exactly `model_name` and `litellm_params`, and `litellm_params` holds `model`, `api_base` and, optionally, `timeout`: any other LiteLLM parameter is refused.
+- `model_name` and `model` are visible ASCII without spaces; `model_name` is not `"*"`, and `model` names something after `openai/`. `api_base` has a valid port; its scheme is lowercased and a trailing slash removed.
+- `openroi_llm` requires `config_version`, the integer 1, and `events`, with its `path` and `format` (`queue_size` defaults to 1024). `logging`, `limits`, `http` and `steps` may be left out, and each of their keys takes the value of the example above; `logging.level` is one of `DEBUG`, `INFO`, `WARNING`, `ERROR` and `CRITICAL`. Counts are whole numbers greater than 0. Only `http.proxy` accepts `null`. A path is not checked for existence at load.
+- `NAME` in `os.environ/NAME` is letters, digits and `_`, not starting with a digit. A credential's value is visible ASCII without spaces; the proxy's value is an `http` or `https` URL, and it is kept as a secret value too.
+- A client credential's value appears once in the whole file, and never as an upstream value. An upstream value belongs to one tenant, which may use it for several models. Values are compared by their SHA-256.
+- `tenants` may be left out, or empty, only when both steps are replaced. A step is named `package.module:name`, with at least one `.` before the `:`.
+- An error names the key path (`model_list[0].litellm_params.api_base`), a line and column, or a variable. A key of `upstream_credentials` other than `"*"`, and a key that is not a plain identifier, is named by its position (`upstream_credentials[#1]`), since it may be text that should not be shown.
 
 **Starting.** `python -m openroi_llm serve --config <file> [--host 127.0.0.1] [--port 4000]`. The server listens on `127.0.0.1` unless told otherwise. On a stop signal it stops accepting calls, lets the calls in flight end for up to 10 seconds, cancels the rest, and drains the sink.
 

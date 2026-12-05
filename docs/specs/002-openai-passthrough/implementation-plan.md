@@ -52,9 +52,9 @@ The next free ADR number is 017.
 
 ### 3. Configuration (`config/`)
 
-- Files: `src/openroi_llm/config/` (YAML loader, `model_list` subset, `openroi_llm` section, `os.environ/NAME` references, `api_base` rules), `tests/config/`.
+- Files: `src/openroi_llm/config/` (YAML loader, `model_list` subset, `openroi_llm` section, `os.environ/NAME` references, `api_base` rules), `src/openroi_llm/core/secret.py` and `core/tenant.py` (the secret type and the tenant's name rule, which step 4 reuses), `tests/config/`, `tests/core/`.
 - Test: a valid file loads; each refusal is an error that names the key or the variable and never quotes a value: unknown key, unknown section (`router_settings` and the rest), literal credential, unset variable, `litellm_params.api_key`, a model without `openai/`, `api_base` with userinfo, query or fragment, repeated names, a credential value shared by two tenants, a tenant without an upstream credential for a configured model, no tenant.
-- Note: the spec's `timeout` bounds each wait. `[GUESS]` LiteLLM's `timeout` in `litellm_params` is a total. The step checks LiteLLM's documentation, its default included (the spec's is 600 seconds), and writes the difference in the spec's configuration section, so a migrated file is not misread.
+- Note: the spec's `timeout` bounds each wait. LiteLLM's documentation, checked on 2026-12-05, describes its `timeout` in `litellm_params` as a maximum for the complete response and states no default for it; the spec's configuration section records the difference, so a migrated file is not misread.
 - Risk covered: R3 (destinations and credentials only from the configuration).
 
 ### 4. Core types, steps and error table (`core/`)

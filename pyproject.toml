@@ -8,9 +8,11 @@ version = "0.1.0.dev0"
 description = "An LLM gateway engine: open and compatible with LiteLLM."
 requires-python = ">=3.12"
 license = "Apache-2.0"  # ADR-017
-# No runtime dependency yet. httpx, uvicorn and PyYAML (ADR-019 to ADR-021) are
-# added by the steps of spec 002 that first use them.
-dependencies = []
+# Each runtime dependency is added by the step of spec 002 that first uses it:
+# httpx and uvicorn (ADR-019, ADR-020) are still to come.
+dependencies = [
+    "pyyaml",  # ADR-021: the configuration, read with PyYAML's safe loader
+]
 
 [dependency-groups]
 dev = [
