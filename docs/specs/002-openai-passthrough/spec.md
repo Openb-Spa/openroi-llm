@@ -76,11 +76,11 @@ The provider's status passes through unchanged. The provider's `message` goes ba
 
 **To the provider.** `POST <api_base>/chat/completions` or `<api_base>/embeddings`, with:
 - the client's body, with `model` replaced by the deployment's upstream model and, on a streaming call, `stream_options.include_usage` set to `true` (`stream_options` is created when absent). Every other field, `seed` included, is sent as received;
-- the headers `authorization: Bearer <upstream credential>`, `content-type: application/json`, `user-agent: openroi-llm/<version>`, and the client's `accept` if it sent one.
+- the headers `authorization: Bearer <upstream credential>`, `content-type: application/json`, `accept-encoding: identity`, `user-agent: openroi-llm/<version>`, and the client's `accept` if it sent one. The engine asks for no compression, so that what it relays is what the provider sent.
 
 The destination is always the deployment's `api_base`. Nothing in the request can change it.
 
-**To the client, not streaming.** The provider's status and body as received, byte for byte. The engine reads the usage from a parsed copy.
+**To the client, not streaming.** A provider answer with a status from 200 to 299 is relayed with its status and its body as received, byte for byte; the engine reads the usage from a parsed copy. A status from 400 to 599 is answered with the provider's status and the `upstream_error` body of the error table, not with the provider's body.
 
 **To the client, streaming.** The engine waits for the provider's status and headers. A status from 400 to 599 is answered as an error of the table, as a plain JSON response. On 200 with `text/event-stream`, the engine answers 200 and relays each server-sent event as it arrives, byte for byte, comments included, flushing each one, with two exceptions:
 
@@ -89,7 +89,7 @@ The destination is always the deployment's `api_base`. Nothing in the request ca
 
 A 200 that is not `text/event-stream` is relayed as a plain response.
 
-**Timeouts.** Each deployment has `timeout` seconds. It bounds the wait for the provider's status and headers, and, on a stream, each wait for the next bytes. A provider that keeps sending comments keeps the stream alive; this is a known limit.
+**Timeouts.** Each deployment has `timeout` seconds. It bounds the wait for the provider's status and headers, and then each wait for the next bytes of the body, streaming or not. A body that stops arriving on a call that is not streaming is answered 504 `upstream_timeout`. A provider that keeps sending comments keeps the stream alive; this is a known limit.
 
 **Client disconnect.** When the client goes away before its response has ended, the engine stops, closes the upstream connection at once, and records the call with outcome `client_disconnect`. The usage is whatever had arrived by then, usually none.
 
@@ -138,7 +138,7 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 | `raw_usage` | The provider's usage block exactly as received, or null |
 | `started_at`, `upstream_headers_at`, `ended_at` | Times in UTC, RFC 3339 with milliseconds; the second one null when no provider answer arrived |
 
-**Outcomes.** `ok`: the response was delivered whole, an error status of the provider passed on included. `error`: the engine answered an error of its own before any streaming began. `upstream_stream_error`: the stream broke or went silent after the client's 200. `client_disconnect`: the client left first. `cancelled`: the engine stopped the call, at shutdown.
+**Outcomes.** `ok`: a provider answer with a status from 200 to 299 was delivered whole. `error`: the client was answered an error of the table before any streaming began, a provider's error status included. `upstream_stream_error`: the stream broke or went silent after the client's 200. `client_disconnect`: the client left first. `cancelled`: the engine stopped the call, at shutdown.
 
 **Disjoint counters,** from the OpenAI usage block:
 
@@ -205,7 +205,7 @@ openroi_llm:
 
 ### Logging, version 1
 
-The engine writes one line per call at INFO, and its own start, stop and error lines, with structured fields only: call id, tenant, route, client model, deployment, status, outcome, error code, failed step and durations. No log statement takes a body, a header value, a provider message or an exception's text. The loggers of the HTTP client and the ASGI server are kept at WARNING or above whatever level the configuration sets, and the ASGI server's access log is off.
+The engine writes one line per call at INFO, and its own start, stop and error lines, with structured fields only: call id, tenant, route, client model, deployment, status, outcome, error code, failed step and durations. No log statement takes a body, a header value, a provider message or an exception's text. The loggers of the HTTP client and the ASGI server are kept at WARNING or above whatever level the configuration sets, and the ASGI server's access log is off. The canary test does not rely on that cap: it lowers every logger to DEBUG itself.
 
 ## Business rules
 
@@ -240,7 +240,8 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [ ] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
 - [ ] The engine's own tests replay every v1 recording: bodies equal as JSON, stream events byte for byte
 - [ ] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
-- [ ] A canary test: calls made with every logger at DEBUG leave the canary in no log line and no event
+- [ ] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
+- [ ] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)
 - [ ] Coverage of the engine's core is at least 80%
 - [ ] `/docs/Architecture.md` §1 and §2 updated for the modules and contracts this spec fixes
 - [ ] A `README` section on running the engine
