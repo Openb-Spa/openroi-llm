@@ -65,7 +65,7 @@ The next free ADR number is 017.
 
 ### 5. Usage (`usage/`)
 
-- Files: `src/openroi_llm/usage/` (usage read from a body and from a stream of server-sent events without holding it, disjoint counters), `tests/usage/`.
+- Files: `src/openroi_llm/usage/` (`sse.py`: the server-sent events splitter and the classification of one event; `counters.py`: usage read from a body and from a stream without holding it, disjoint counters), `tests/usage/`, `tests/test_boundaries.py` (`usage/` imports nothing from `config/` or `providers/`).
 - Test: the counters of every v1 recording; a synthetic stream in OpenAI's own shape with a usage-only event; a block without `prompt_tokens`, a chat block without `completion_tokens`, and one whose arithmetic goes negative give `usage: null` and `inconsistent`; a provider's `cost` stays only in `raw_usage`.
 - Risk covered: R9 (never an estimate).
 
