@@ -4,7 +4,7 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**The Constitution is in force, and the conformance suite exists.** The engine itself has no code yet.
+**The Constitution is in force, and the conformance suite exists.** The engine's package exists as a skeleton, and spec 002, its first slice, is in progress.
 
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
 - [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. Tentative modules, decisions made (section 4) and pending decisions (section 5).
