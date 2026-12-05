@@ -37,7 +37,7 @@ OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embed
 
 ### 2.2 Extension points
 
-Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too.
+Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too. The first two steps, `authenticate` and `credentials`, are version 1 of the contract (ADR-022, spec 002).
 
 ### 2.3 Provider adapter interface
 
@@ -45,7 +45,7 @@ Public (ADR-003). When the client's format is the provider's format, the adapter
 
 ### 2.4 Per-call event
 
-One versioned event per call, sent to a destination the operator configures. Metadata only (Constitution §1.8).
+One versioned event per call, sent to a destination the operator configures. Metadata only (Constitution §1.8). Version 1 is the engine's own event, with an `observation-v1` projection for the conformance suite (ADR-023, spec 002).
 
 ### 2.5 Configuration
 
@@ -82,6 +82,13 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-014 [2026-11-30] `uv` is the lock tool.** `conformance/uv.lock` records a hash for every package, as Constitution §1.19 requires. It is a tool, not a package dependency: nothing imports it. Transitive packages get no ADR of their own; the lock file pins them and section 6 lists their licenses. License: MIT OR Apache-2.0.
 - **ADR-015 [2026-11-30] Development tools of the conformance suite: `ruff`, `mypy` and `pytest-cov`.** `ruff` and `mypy` are named in Constitution §2; `pytest-cov` measures the coverage that spec 001 requires. Development only: they are not runtime dependencies of the package. Licenses: MIT.
 - **ADR-016 [2026-12-01] Continuous integration runs on GitHub Actions.** The workflows live in `.github/workflows/`. They use two third-party actions and no others: `actions/checkout`, which fetches the repository, and `astral-sh/setup-uv`, which installs `uv` (ADR-014); `uv` then provides Python 3.12 and installs from the lock file, so no separate Python action is needed. Each action is pinned by full commit SHA, with its version in a comment (Constitution §1.19): `actions/checkout` v7.0.1 at `3d3c42e5aac5ba805825da76410c181273ba90b1`, and `astral-sh/setup-uv` v10.4.0 at `1db35dd8eee11c5894872e0b383ae6c406cf738d`. Workflows run with read-only permissions and use no secrets. CI calls no service beyond GitHub and the package index. Licenses: MIT.
+- **ADR-017 [2026-12-05] The project license is Apache 2.0.** Decided by the General Manager in spec 002 (Q-1). Reason: it is permissive, carries an explicit patent grant, and is compatible with every dependency approved so far. Consequences: a `LICENSE` file at the repository root, and the license field in both packages, the engine's and the conformance suite's (spec 002, plan step 1). Closes P-1.
+- **ADR-018 [2026-12-05] The engine's package and its tools.** The engine is the package `openroi-llm`, at the repository root: `pyproject.toml`, `src/openroi_llm/`, `tests/` (beside `tests/fixtures/recorded/`), and a `uv.lock` with a hash for every package (Constitution §1.19). It uses the same build backend and tools as the conformance suite: `flit_core` (ADR-013), `uv` (ADR-014), `ruff`, `mypy` and `pytest-cov` (ADR-015), and `pytest` (ADR-011), which for the engine is a development tool, not a runtime dependency. The conformance suite is a development dependency of the engine, installed from its path, so that the engine's tests can run it. The rule stays one-way: the suite never imports the engine, and nothing in the engine's `src/` imports the suite; a test enforces each direction. Decided in spec 002. Licenses: as in those ADRs.
+- **ADR-019 [2026-12-05] `httpx` is the engine's HTTP client.** It reuses the choice of ADR-012, and no reason was found to depart from it (P-5). It is used so that nothing but the configuration chooses a destination or a credential, and nothing is shared between tenants (Constitution §1.10 to §1.12): `trust_env` off, so no proxy or `.netrc` comes from the environment; no cookie kept; redirects never followed; `accept-encoding: identity`, so the engine relays what the provider sent; and one client per tenant and upstream origin, each with its own connection pool. Decided in spec 002. License: BSD-3-Clause.
+- **ADR-020 [2026-12-05] `uvicorn`, without extras, is the engine's ASGI server, and the engine uses no ASGI framework.** Only the command that starts the server imports it; `core/` never does. The server layer speaks the ASGI interface directly: three routes and streaming do not need a framework, and a framework would be one more layer that could buffer a stream. Reason: a small base install, pure Python, widely used. Without extras its runtime dependencies are `click` and `h11` only, and `h11` already comes with `httpx`: checked with `uv pip compile` for Python 3.12 on Linux, Windows and macOS (`uvicorn` 0.55.0). The `standard` extra is not used. Alternatives considered: `hypercorn` (more dependencies) and `granian` (compiled, harder to audit). Decided in spec 002 (Q-4, P-5). License: BSD-3-Clause.
+- **ADR-021 [2026-12-05] `PyYAML` reads the configuration, and the engine uses no validation library.** The configuration is read with `yaml.safe_load` only. Reason: ADR-007 promises a documented subset of `litellm_config.yaml`, and the compatibility promise starts with the first file an operator writes. The engine's loaders are strict and of the project's own, as the suite's profile loader is: an unknown key is an error, and no validation library is added. `PyYAML` has no runtime dependencies: checked with `uv pip compile` for Python 3.12 on Linux and Windows (`PyYAML` 6.0.4). Alternative considered: `ruamel.yaml` (larger). Decided in spec 002 (Q-5, Q-6). Closes P-5, with ADR-019 and ADR-020. License: MIT.
+- **ADR-022 [2026-12-05] Steps contract, version 1.** The first two steps of the extension contract, as spec 002 defines them: `authenticate`, which turns a client credential into a tenant context, and `credentials`, which gives the upstream credential for that tenant and the chosen deployment. Each fails closed and declares a time budget (Constitution §1.13). The built-in implementations read a static tenant table from the configuration; an operator replaces them by naming an importable object. Reason: §1.9 asks for the provider key per call from an extension point, so even the first engine needs these two steps. The other steps, fail-open, ERR-6 and the hooks adapter stay in P-2. Decided in spec 002 (Q-2).
+- **ADR-023 [2026-12-05] Per-call event, version 1.** The engine's own event, as spec 002 defines it: one per call of an authenticated tenant, on every exit, metadata only (Constitution §1.8). A JSON Lines sink writes it, and can write instead the `observation-v1` projection that the conformance suite reads. Reason: the event needs fields that the suite's strict reader would refuse, so it cannot be the observation schema itself. The projection is a public schema, so the engine knowing it does not make the suite depend on the engine. Decided in spec 002 (Q-3). Closes P-3.
 
 ## 5. Pending decisions
 
@@ -89,10 +96,7 @@ These are not ADRs yet.
 
 | # | Topic | Proposal |
 |---|---|---|
-| P-1 | Project license | Apache 2.0, to be confirmed |
-| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
-| P-3 | Schema of the per-call event | The project's own, and generic |
-| P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase. The HTTP client is settled by ADR-012 for the conformance suite |
+| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | Steps `authenticate` and `credentials` fixed by ADR-022; the other steps, fail-open and the hooks adapter outside the core remain |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
 | P-8 | Engine overhead budget (p95) | No proposal yet |
@@ -101,7 +105,13 @@ These are not ADRs yet.
 | P-12 | Price catalog | No: the engine does not price calls |
 | P-13 | Masking: identifiers to start with | RUT, CUIT, CPF and RFC |
 
+P-1 (license) was settled by ADR-017.
+
+P-3 (per-call event) was settled by ADR-023.
+
 P-4 (repository language) was settled by ADR-009.
+
+P-5 (base dependencies) was settled by ADR-019 to ADR-021.
 
 P-11 was settled for the conformance suite by ADR-010.
 
@@ -109,26 +119,29 @@ P-11 was settled for the conformance suite by ADR-010.
 
 | Component | Used by | License | ADR |
 |---|---|---|---|
-| `pytest` | Conformance suite | MIT | ADR-011 |
-| `httpx` | Conformance suite | BSD-3-Clause | ADR-012 |
-| `flit_core` | Conformance suite, build backend | BSD-3-Clause | ADR-013 |
-| `uv` | Conformance suite, lock tool | MIT OR Apache-2.0 | ADR-014 |
-| `ruff` | Conformance suite, development | MIT | ADR-015 |
-| `mypy` | Conformance suite, development | MIT | ADR-015 |
-| `pytest-cov` | Conformance suite, development | MIT | ADR-015 |
+| `pytest` | Conformance suite; engine, development | MIT | ADR-011, ADR-018 |
+| `httpx` | Conformance suite and engine | BSD-3-Clause | ADR-012, ADR-019 |
+| `flit_core` | Conformance suite and engine, build backend | BSD-3-Clause | ADR-013, ADR-018 |
+| `uv` | Conformance suite and engine, lock tool | MIT OR Apache-2.0 | ADR-014, ADR-018 |
+| `ruff` | Conformance suite and engine, development | MIT | ADR-015, ADR-018 |
+| `mypy` | Conformance suite and engine, development | MIT | ADR-015, ADR-018 |
+| `pytest-cov` | Conformance suite and engine, development | MIT | ADR-015, ADR-018 |
 | `actions/checkout` | Continuous integration | MIT | ADR-016 |
 | `astral-sh/setup-uv` | Continuous integration | MIT | ADR-016 |
+| `uvicorn` | Engine, ASGI server | BSD-3-Clause | ADR-020 |
+| `PyYAML` | Engine, configuration | MIT | ADR-021 |
 
-Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock`, and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
+Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock` and, for the engine, in the root `uv.lock` (ADR-018), and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
 
-Runtime, through `pytest` and `httpx`:
+Runtime, through `pytest`, `httpx` and `uvicorn`:
 
 | Package | Through | License |
 |---|---|---|
 | `anyio` | `httpx` | MIT |
 | `certifi` | `httpx` | MPL-2.0 |
+| `click` | `uvicorn` | BSD-3-Clause |
 | `colorama` | `pytest`, on Windows only | BSD |
-| `h11` | `httpx` | MIT |
+| `h11` | `httpx`, `uvicorn` | MIT |
 | `httpcore` | `httpx` | BSD-3-Clause |
 | `idna` | `httpx` | BSD-3-Clause |
 | `iniconfig` | `pytest` | MIT |

@@ -1,6 +1,6 @@
 # Implementation plan — 002 OpenAI-format pass-through engine
 
-**Status:** Draft, for review by the General Manager. No source code is written before this plan is approved and committed (PAD §6).
+**Status:** Approved by the General Manager on 2026-12-05. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-05.
 
@@ -53,14 +53,14 @@ The next free ADR number is 017.
 ### 3. Configuration (`config/`)
 
 - Files: `src/openroi_llm/config/` (YAML loader, `model_list` subset, `openroi_llm` section, `os.environ/NAME` references, `api_base` rules), `tests/config/`.
-- Test: a valid file loads; each refusal is an error that names the key or the variable and never quotes a value: unknown key, unknown section (`router_settings` and the rest), literal credential, unset variable, `litellm_params.api_key`, a model without `openai/`, `api_base` with userinfo, query or fragment, repeated names and credentials, no tenant.
-- Note: the spec's `timeout` bounds each wait. `[GUESS]` LiteLLM's `timeout` in `litellm_params` is a total. The step checks LiteLLM's documentation and writes the difference in the spec's configuration section, so a migrated file is not misread.
+- Test: a valid file loads; each refusal is an error that names the key or the variable and never quotes a value: unknown key, unknown section (`router_settings` and the rest), literal credential, unset variable, `litellm_params.api_key`, a model without `openai/`, `api_base` with userinfo, query or fragment, repeated names, a credential value shared by two tenants, a tenant without an upstream credential for a configured model, no tenant.
+- Note: the spec's `timeout` bounds each wait. `[GUESS]` LiteLLM's `timeout` in `litellm_params` is a total. The step checks LiteLLM's documentation, its default included (the spec's is 600 seconds), and writes the difference in the spec's configuration section, so a migrated file is not misread.
 - Risk covered: R3 (destinations and credentials only from the configuration).
 
 ### 4. Core types, steps and error table (`core/`)
 
 - Files: `src/openroi_llm/core/` (`Secret`, `TenantContext`, the two step protocols and the runner that applies the budget and fail-closed, the built-in steps, the error table and its body), `tests/core/`.
-- Test: `repr` and `str` of a secret never show it; the built-in `authenticate` accepts each tenant's credential and refuses others; `credentials` picks the per-model entry, then `"*"`, else fails; a step that raises, returns the wrong type or runs over budget gives 503 `step_failed`; a replaced step loads from `package.module:name`, a wrong one stops the start; every code of the table builds its body; `upstream_code` and `upstream_type` keep only whole numbers and short words.
+- Test: `repr` and `str` of a secret never show it; the built-in `authenticate` accepts each tenant's credential and refuses others; `credentials` picks the per-model entry, then `"*"`; a step that raises, returns the wrong type or runs over budget gives 503 `step_failed`; a replaced step loads from `package.module:name`, a wrong one stops the start; every code of the table builds its body; `upstream_code` and `upstream_type` keep only whole numbers and short words.
 - Risk covered: R1 (the contract stays minimal and versioned).
 
 ### 5. Usage (`usage/`)
@@ -83,8 +83,8 @@ The next free ADR number is 017.
 
 ### 8. The call (`core/call.py`)
 
-- Files: `src/openroi_llm/core/call.py` (the one async call function: order of checks, refused fields, non-streaming and streaming paths, the two stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `tests/call/`.
-- Test: driven without a server, against the suite's fake provider replaying every v1 recording: bodies equal as JSON, stream events byte for byte; each code of the error table; each outcome; a stream without `[DONE]` and a stream with an error event; no event before authentication; the provider's message reaches neither the client nor the event.
+- Files: `src/openroi_llm/core/call.py` (the one async call function: order of checks, refused fields, non-streaming and streaming paths, the three stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `tests/call/`.
+- Test: driven without a server, against the suite's fake provider replaying every v1 recording: bodies equal as JSON, stream events byte for byte; each code of the error table; each outcome; a stream without `[DONE]`; a stream with a provider's error event, which the engine's own replaces; a client model that is not configured is recorded as null; no event before authentication; the provider's message reaches neither the client nor the event.
 - Risks covered: R5, R6, R7.
 
 ### 9. ASGI server and start command (`server/`)
