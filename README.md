@@ -23,3 +23,7 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 ## How work happens
 
 Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Spec 001 is closed.
+
+## License
+
+Apache License 2.0: see [`LICENSE`](LICENSE).
