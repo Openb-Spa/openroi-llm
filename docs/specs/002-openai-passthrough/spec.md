@@ -20,7 +20,7 @@ It does three things:
 - **Deployment.** What a client model is sent to: a provider prefix, an upstream model name, a base URL and a timeout. In this spec each client model has exactly one deployment.
 - **Tenant.** An isolated identity, with its own client credentials and its own upstream credentials. The engine keeps no state that two tenants share on the call path.
 - **Step.** A point of the call where the engine hands control to code the operator can replace. This spec defines two: `authenticate` and `credentials`.
-- **Call.** One client request on a supported route, from the moment it is received until its response ends, whatever the reason it ends. One call produces exactly one event.
+- **Call.** One client request on a supported route, from the moment it is received until its response ends, whatever the reason it ends. Each call of an authenticated tenant produces exactly one event.
 
 ## Contracts
 
@@ -35,6 +35,8 @@ All seven contracts carry a version number (Constitution §2, versioned contract
 | `GET /v1/models` | The configured client models, from the configuration: `{"object": "list", "data": [{"id", "object": "model", "created": 0, "owned_by": "openroi-llm"}]}`. Never calls a provider |
 
 Every route needs a client credential, sent as `Authorization: Bearer <credential>`. Any other path answers 404 `route_not_found`; a known path with another method answers 405 `method_not_allowed`.
+
+**Order of checks.** Route, method, client credential (`authenticate`), then the body: size and JSON, refused fields, `model`, the deployment, and last the `credentials` step. A client that is not authenticated learns nothing about the body it sent or the models that are configured.
 
 **The request.** The body must be a JSON object of at most `limits.max_body_bytes` bytes, with `model` a string. The engine reads only `model`, `stream` and `stream_options`, and looks for the refused fields; it does not validate the rest, which the provider judges.
 
@@ -52,7 +54,7 @@ Every error the engine answers has the body:
 {"error": {"message": "...", "type": "...", "code": "...", "retryable": false}}
 ```
 
-`code` is one of the words below; `type` is a string; `message` never holds a credential, a configuration value or a header value. An error from the provider also carries `upstream_code` when the provider's error has a `code` that is a string or a number.
+`code` is one of the words below; `type` is a string; `message` never holds a credential, a configuration value or a header value. An error from the provider also carries `upstream_code` and `upstream_type` when the provider's error has a `code` or a `type` that is a whole number or a short word: at most 64 letters, digits, `_`, `.` or `-`.
 
 | Code | Status | When | Retryable |
 |---|---|---|---|
@@ -63,12 +65,12 @@ Every error the engine answers has the body:
 | `invalid_request` | 400 | Body not JSON, not an object, too large, `model` missing or not a string, `stream_options` not an object | No |
 | `credential_in_body` | 400 | A refused field in the body | No |
 | `step_failed` | 503 | A step raised, broke its contract or ran over its budget (fail closed) | Yes |
-| `upstream_error` | The provider's own | The provider answered with a status from 400 to 599. `message` and `type` are the provider's when they are strings; otherwise a generic message and `upstream_error` | For 408, 429 and 500 to 599 |
+| `upstream_error` | The provider's own; 502 for a status from 300 to 399 | The provider answered with a status from 300 to 599. `message` is a fixed text of the engine that names the status, and `type` is `upstream_error` | For 408, 429 and 500 to 599, and for the 502 |
 | `upstream_timeout` | 504 | No status and headers from the provider within the deployment's timeout | Yes |
 | `upstream_unreachable` | 502 | The connection failed before any answer: refused, reset, name or TLS error | Yes |
 | `upstream_stream_error` | none: an error event | The provider's stream broke, or went silent for longer than the timeout, after the client's 200 was sent | Yes |
 
-The provider's status passes through unchanged. The provider's `message` goes back to the client that sent the request and nowhere else: never into a log or an event.
+The provider's status passes through unchanged. The provider's own message is never passed on, to the client or anywhere else: a provider's error message can quote the prompt (Constitution §1.8). The client learns the status, `upstream_code` and `upstream_type`.
 
 **An error inside a stream** is one server-sent event, `data: {"error": {...}}` with the body above, followed by the end of the response. The engine never sends `[DONE]` after an error.
 
@@ -78,7 +80,7 @@ The provider's status passes through unchanged. The provider's `message` goes ba
 - the client's body, with `model` replaced by the deployment's upstream model and, on a streaming call, `stream_options.include_usage` set to `true` (`stream_options` is created when absent). Every other field, `seed` included, is sent as received;
 - the headers `authorization: Bearer <upstream credential>`, `content-type: application/json`, `accept-encoding: identity`, `user-agent: openroi-llm/<version>`, and the client's `accept` if it sent one. The engine asks for no compression, so that what it relays is what the provider sent.
 
-The destination is always the deployment's `api_base`. Nothing in the request can change it.
+The destination is always the deployment's `api_base`. Nothing in the request can change it, and neither can the provider: the engine never follows a redirect. A provider answer with a status from 300 to 399 is answered 502 `upstream_error`.
 
 **To the client, not streaming.** A provider answer with a status from 200 to 299 is relayed with its status and its body as received, byte for byte; the engine reads the usage from a parsed copy. A status from 400 to 599 is answered with the provider's status and the `upstream_error` body of the error table, not with the provider's body.
 
@@ -87,7 +89,9 @@ The destination is always the deployment's `api_base`. Nothing in the request ca
 1. When the client did not set `stream_options.include_usage` to `true`, an event whose JSON has an empty `choices` list and a `usage` object is not sent to the client. The engine still reads it.
 2. When the stream breaks or goes silent (see timeouts), the engine sends the error event of the table and ends the response.
 
-A 200 that is not `text/event-stream` is relayed as a plain response.
+Any other answer with a status from 200 to 299 is relayed as a plain response.
+
+**End of a stream.** A stream the provider closes without `data: [DONE]` is relayed as it came, with nothing added, and the call is recorded with outcome `upstream_stream_error`. So is a stream in which the provider sends an event whose JSON is an object with an `error` member and no `choices`: the event is relayed as received. A provider that never sends `[DONE]` has every stream recorded that way; this is a known limit.
 
 **Timeouts.** Each deployment has `timeout` seconds. It bounds the wait for the provider's status and headers, and then each wait for the next bytes of the body, streaming or not. A body that stops arriving on a call that is not streaming is answered 504 `upstream_timeout`. A provider that keeps sending comments keeps the stream alive; this is a known limit.
 
@@ -109,7 +113,7 @@ The first two steps of the extension contract (P-2). Each is an object with an a
 - A failure is recorded in the call's event with its `error_code` and the step's name; the exception's text is never logged or recorded.
 - A step runs on the event loop and must not block it; a step with blocking work hands it to a thread itself.
 
-**The built-in steps** read the `tenants` section of the configuration. `authenticate` compares the SHA-256 of the client credential with those of every tenant's credentials, using a constant-time comparison. `credentials` returns the tenant's upstream credential for the client model, else the tenant's `"*"` entry, else the deployment's `api_key` if it has one; with none of them, the step fails and the call is answered 503 `step_failed`. Their budget is 1 second.
+**The built-in steps** read the `tenants` section of the configuration. `authenticate` compares the SHA-256 of the client credential with those of every tenant's credentials, using a constant-time comparison. `credentials` returns the tenant's upstream credential for the client model, else the tenant's `"*"` entry; with neither, the step fails and the call is answered 503 `step_failed`. Their budget is 1 second.
 
 **Replacing them.** `openroi_llm.steps.authenticate` and `openroi_llm.steps.credentials` may name an importable object (`package.module:name`) that implements the step. It is loaded at start; a wrong one stops the start.
 
@@ -122,7 +126,7 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 | `event_version` | The integer 1 |
 | `call_id` | The engine's id for the call, also sent as `x-openroi-llm-call-id` |
 | `client_request_id` | The client's `x-request-id` when echoed (see the client API), else null |
-| `tenant` | The tenant's name, or null when the call ended before authentication |
+| `tenant` | The tenant's name |
 | `route` | `chat.completions`, `embeddings` or `models` |
 | `model` | The client model, or null when the request had none |
 | `deployment` | `{ "provider": "openai", "upstream_model", "api_base" }`, or null when none was chosen |
@@ -130,7 +134,7 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 | `outcome` | `ok`, `error`, `client_disconnect`, `cancelled` or `upstream_stream_error` |
 | `status` | The status sent to the client, or null when none was sent |
 | `error_code` | A code of the error table, or null |
-| `failed_step` | `authenticate` or `credentials` when a step failed, else null |
+| `failed_step` | `credentials` when that step failed, else null |
 | `upstream_attempts` | 0 or 1 |
 | `upstream_status` | The provider's status, or null |
 | `usage` | The disjoint counters `input`, `cache_read`, `cache_write`, `output` and `reasoning`, or null |
@@ -150,12 +154,12 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 | `reasoning` | `completion_tokens_details.reasoning_tokens`, or 0 |
 | `output` | `completion_tokens` − `reasoning`, or 0 for embeddings |
 
-A block without a whole `prompt_tokens`, or whose arithmetic goes negative, gives `usage: null` and `usage_error: "inconsistent"`, with `raw_usage` kept. The engine never estimates a count, and never prices a call (P-12): a provider's `cost` stays inside `raw_usage`.
+A block without a whole `prompt_tokens`, a chat block without a whole `completion_tokens`, or one whose arithmetic goes negative, gives `usage: null` and `usage_error: "inconsistent"`, with `raw_usage` kept. The engine never estimates a count, and never prices a call (P-12): a provider's `cost` stays inside `raw_usage`.
 
 **The sink.** A JSON Lines file, one line per call, appended and flushed when the call ends, written off the event loop through a bounded queue. When the queue is full the call waits: a lost line is a lost usage count. The queue is drained at shutdown. A write error is logged with the call id and the sink keeps trying with the next event. `format` chooses what is written:
 
 - `event`: the event above.
-- `observation-v1`: the projection that observation schema v1 of spec 001 defines (`schema_version`, `call_id`, `client_request_id`, `tenant`, `model`, `outcome`, `upstream_attempts`, `usage`, `raw_usage`), for the calls of `chat.completions` and `embeddings` that have a tenant and a model.
+- `observation-v1`: the projection that observation schema v1 of spec 001 defines (`schema_version`, `call_id`, `client_request_id`, `tenant`, `model`, `outcome`, `upstream_attempts`, `usage`, `raw_usage`), for the calls of `chat.completions` and `embeddings` that have a model.
 
 ### Configuration, version 1
 
@@ -168,7 +172,6 @@ model_list:
       model: openai/chat-basic            # provider prefix / upstream model
       api_base: http://127.0.0.1:18081/v1
       timeout: 5                          # seconds; default 60
-      # api_key: os.environ/NAME          # optional, used by tenants that name none
 
 openroi_llm:
   config_version: 1
@@ -195,11 +198,12 @@ openroi_llm:
   #   credentials: my_package.auth:Credentials
 ```
 
-- `litellm_params.model` must start with `openai/`; the rest, slashes included, is the upstream model. `api_base` is required in this spec. `model_name` values are all different.
+- `litellm_params.model` must start with `openai/`; the rest, slashes included, is the upstream model. `api_base` is required in this spec. It is an `http` or `https` URL with no userinfo, query or fragment, so that it holds no secret and can be written to events and logs. `litellm_params.api_key` is not accepted: no credential is shared between tenants. `model_name` values are all different.
 - Every credential, and the proxy, is written `os.environ/NAME`. A literal value is refused, and so is a variable that is not set at start; the error names the variable, never its value.
 - Tenant names, and all client credentials across tenants, are all different. At least one tenant is required unless both steps are replaced.
 - A relative path is taken from the configuration file's directory.
 - The file is read once, at start. Reloading is out of scope.
+- The strict loader also refuses the sections of `litellm_config.yaml` this version does not read (`router_settings`, `litellm_settings`, `general_settings`), so an existing LiteLLM file does not start the engine unchanged. Reading more of it later is a compatible change. Whether other tools accept the `openroi_llm` section in a file they also read has not been verified.
 
 **Starting.** `python -m openroi_llm serve --config <file> [--host 127.0.0.1] [--port 4000]`. The server listens on `127.0.0.1` unless told otherwise. On a stop signal it stops accepting calls, lets the calls in flight end for up to 10 seconds, cancels the rest, and drains the sink.
 
@@ -213,7 +217,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 2. **The configuration is the only source of destinations and credentials.** The HTTP client does not read proxies or `.netrc` from the environment; a proxy comes only from `openroi_llm.http.proxy`. Nothing in a request, body or header, changes a destination or a credential (§1.10).
 3. **Metadata only** (§1.8). Prompts, responses, provider messages and tool content never reach a log, an event or an error message the engine writes, at any log level.
 4. **No secrets outside environment variables** (§1.9). Credentials are never logged, recorded, echoed or shown by `repr`.
-5. **One call, one event.** Every call on a served route produces exactly one event, whatever the way it ends.
+5. **One call, one event.** Every call of an authenticated tenant produces exactly one event, whatever the way it ends. A request refused before a tenant is known (an unknown route or method, a missing or unknown credential, a failure of `authenticate`) leaves one log line and no event, so that a client without a credential cannot fill the sink.
 6. **Relay, don't rebuild.** Bodies and stream events reach the client as the provider sent them, except for the two stream exceptions of the pass-through contract.
 7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). A test enforces it.
 8. **The adapter interface is internal** in this spec; it is published as version 1 with the second adapter (ADR-003).
@@ -227,7 +231,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - **The provider sends no usage at all:** `usage` and `raw_usage` null; the outcome is whatever the call's was.
 - **The provider answers 200 to a streaming call with a JSON body:** relayed as a plain response, usage read from it.
 - **The client disconnects while the engine waits for the provider's headers:** the upstream request is abandoned; outcome `client_disconnect`, `status` null.
-- **A provider error body that is not JSON:** the engine's error body with a generic message; the provider's text is not passed on.
+- **A provider error body that is not JSON:** answered like any provider error, without `upstream_code` or `upstream_type`.
 - **A step that runs over its budget:** cancelled, 503 `step_failed`, recorded with the step's name.
 - **The provider sends `set-cookie`:** never relayed, never kept, never sent on a later request.
 - **Two configured models with the same `api_base` and different tenants:** each tenant uses its own HTTP client for that origin.
@@ -241,6 +245,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [ ] The engine's own tests replay every v1 recording: bodies equal as JSON, stream events byte for byte
 - [ ] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
 - [ ] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
+- [ ] A test with a synthetic stream in OpenAI's own shape, which the v1 corpus does not hold: a usage-only event with an empty `choices` list is dropped or relayed as the client asked
 - [ ] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)
 - [ ] Coverage of the engine's core is at least 80%
 - [ ] `/docs/Architecture.md` §1 and §2 updated for the modules and contracts this spec fixes
