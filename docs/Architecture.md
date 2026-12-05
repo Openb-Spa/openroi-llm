@@ -86,6 +86,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-018 [2026-12-05] The engine's package and its tools.** The engine is the package `openroi-llm`, at the repository root: `pyproject.toml`, `src/openroi_llm/`, `tests/` (beside `tests/fixtures/recorded/`), and a `uv.lock` with a hash for every package (Constitution §1.19). It uses the same build backend and tools as the conformance suite: `flit_core` (ADR-013), `uv` (ADR-014), `ruff`, `mypy` and `pytest-cov` (ADR-015), and `pytest` (ADR-011), which for the engine is a development tool, not a runtime dependency. The conformance suite is a development dependency of the engine, installed from its path, so that the engine's tests can run it. The rule stays one-way: the suite never imports the engine, and nothing in the engine's `src/` imports the suite; a test enforces each direction. Decided in spec 002. Licenses: as in those ADRs.
 - **ADR-019 [2026-12-05] `httpx` is the engine's HTTP client.** It reuses the choice of ADR-012, and no reason was found to depart from it (P-5). It is used so that nothing but the configuration chooses a destination or a credential, and nothing is shared between tenants (Constitution §1.10 to §1.12): `trust_env` off, so no proxy or `.netrc` comes from the environment; no cookie kept; redirects never followed; `accept-encoding: identity`, so the engine relays what the provider sent; and one client per tenant and upstream origin, each with its own connection pool. Decided in spec 002. License: BSD-3-Clause.
 - **ADR-020 [2026-12-05] `uvicorn`, without extras, is the engine's ASGI server, and the engine uses no ASGI framework.** Only the command that starts the server imports it; `core/` never does. The server layer speaks the ASGI interface directly: three routes and streaming do not need a framework, and a framework would be one more layer that could buffer a stream. Reason: a small base install, pure Python, widely used. Without extras its runtime dependencies are `click` and `h11` only, and `h11` already comes with `httpx`: checked with `uv pip compile` for Python 3.12 on Linux, Windows and macOS (`uvicorn` 0.55.0). The `standard` extra is not used. Alternatives considered: `hypercorn` (more dependencies) and `granian` (compiled, harder to audit). Decided in spec 002 (Q-4, P-5). License: BSD-3-Clause.
+- **ADR-021 [2026-12-05] `PyYAML` reads the configuration, and the engine uses no validation library.** The configuration is read with `yaml.safe_load` only. Reason: ADR-007 promises a documented subset of `litellm_config.yaml`, and the compatibility promise starts with the first file an operator writes. The engine's loaders are strict and of the project's own, as the suite's profile loader is: an unknown key is an error, and no validation library is added. `PyYAML` has no runtime dependencies: checked with `uv pip compile` for Python 3.12 on Linux and Windows (`PyYAML` 6.0.4). Alternative considered: `ruamel.yaml` (larger). Decided in spec 002 (Q-5, Q-6). Closes P-5, with ADR-019 and ADR-020. License: MIT.
 
 ## 5. Pending decisions
 
@@ -95,7 +96,6 @@ These are not ADRs yet.
 |---|---|---|
 | P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
 | P-3 | Schema of the per-call event | The project's own, and generic |
-| P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase. The HTTP client is settled by ADR-012 for the conformance suite |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
 | P-8 | Engine overhead budget (p95) | No proposal yet |
@@ -107,6 +107,8 @@ These are not ADRs yet.
 P-1 (license) was settled by ADR-017.
 
 P-4 (repository language) was settled by ADR-009.
+
+P-5 (base dependencies) was settled by ADR-019 to ADR-021.
 
 P-11 was settled for the conformance suite by ADR-010.
 
@@ -124,6 +126,7 @@ P-11 was settled for the conformance suite by ADR-010.
 | `actions/checkout` | Continuous integration | MIT | ADR-016 |
 | `astral-sh/setup-uv` | Continuous integration | MIT | ADR-016 |
 | `uvicorn` | Engine, ASGI server | BSD-3-Clause | ADR-020 |
+| `PyYAML` | Engine, configuration | MIT | ADR-021 |
 
 Transitive packages carry no ADR (ADR-014). They are pinned in `conformance/uv.lock` and, for the engine, in the root `uv.lock` (ADR-018), and their licenses are listed here. `certifi` and `pathspec` are under MPL-2.0, a weak, file-level copyleft; Constitution §3 forbids only strong copyleft.
 
