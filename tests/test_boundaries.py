@@ -1,0 +1,156 @@
+"""The engine's import boundaries.
+
+- **The core is a library** (spec 002, business rule 7): no module under
+  ``core/``, ``providers/``, ``usage/`` or ``config/`` imports the server layer,
+  ``openroi_llm.server``, or the ASGI server, ``uvicorn``.
+- **The engine never imports the conformance suite** (ADR-018): the suite is a
+  development dependency, for the engine's tests only.
+
+The check reads the source of every module under ``src/`` with ``ast``. It sees
+import statements, relative imports resolved against the module's own package,
+and string literals passed to ``importlib.import_module`` or ``__import__``. A
+layer that has no module yet has nothing to check, so each rule applies from
+the first module of its layer on.
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
+PACKAGE = "openroi_llm"
+
+CORE_LAYERS = frozenset({"core", "providers", "usage", "config"})
+FORBIDDEN_IN_CORE = ("openroi_llm.server", "uvicorn")
+FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
+
+_DYNAMIC_IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
+
+
+def module_name(path: Path, src_root: Path) -> str:
+    """The dotted name of the module at ``path``, a file under ``src_root``."""
+    parts = list(path.relative_to(src_root).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def _called_name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _resolve(level: int, target: str | None, package: str) -> str:
+    """The absolute name of ``from <dots><target> import ...`` written in ``package``."""
+    if level == 0:
+        return target or ""
+    parts = package.split(".") if package else []
+    if level - 1 > len(parts):
+        return ""
+    anchor = parts[: len(parts) - (level - 1)]
+    return ".".join([*anchor, target] if target else anchor)
+
+
+def imported_modules(source: str, module: str, *, is_package: bool) -> list[str]:
+    """Every module that ``source`` may import, as absolute dotted names.
+
+    For ``from a import b`` both ``a`` and ``a.b`` are listed, since ``b`` may be a
+    submodule.
+    """
+    package = module if is_package else module.rpartition(".")[0]
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = _resolve(node.level, node.module, package)
+            if base:
+                found.append(base)
+                found.extend(f"{base}.{alias.name}" for alias in node.names if alias.name != "*")
+        elif isinstance(node, ast.Call) and _called_name(node) in _DYNAMIC_IMPORT_FUNCTIONS:
+            first = node.args[0] if node.args else None
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                found.append(first.value)
+    return found
+
+
+def _within(name: str, forbidden: str) -> bool:
+    return name == forbidden or name.startswith(forbidden + ".")
+
+
+def _forbidden_for(module: str) -> tuple[str, ...]:
+    parts = module.split(".")
+    in_core = len(parts) > 1 and parts[0] == PACKAGE and parts[1] in CORE_LAYERS
+    return FORBIDDEN_EVERYWHERE + FORBIDDEN_IN_CORE if in_core else FORBIDDEN_EVERYWHERE
+
+
+def violations(src_root: Path) -> dict[str, list[str]]:
+    """The forbidden imports of every module under ``src_root``, by file."""
+    found: dict[str, list[str]] = {}
+    for path in sorted(src_root.rglob("*.py")):
+        module = module_name(path, src_root)
+        forbidden = _forbidden_for(module)
+        imports = imported_modules(
+            path.read_text(encoding="utf-8"), module, is_package=path.name == "__init__.py"
+        )
+        hits = [name for name in imports if any(_within(name, rule) for rule in forbidden)]
+        if hits:
+            found[path.relative_to(src_root).as_posix()] = hits
+    return found
+
+
+def test_the_engine_keeps_its_import_boundaries() -> None:
+    assert sorted(SRC_ROOT.rglob("*.py")), f"no source files found under {SRC_ROOT}"
+    assert violations(SRC_ROOT) == {}
+
+
+def _plant(root: Path, files: dict[str, str]) -> None:
+    for name, source in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+
+def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
+    _plant(
+        tmp_path,
+        {
+            "openroi_llm/__init__.py": "",
+            "openroi_llm/core/__init__.py": "import uvicorn\n",
+            "openroi_llm/core/call.py": "from ..server import app\n",
+            "openroi_llm/providers/openai.py": "from openroi_llm import server\n",
+            "openroi_llm/usage/lazy.py": (
+                "import importlib\nimportlib.import_module('openroi_llm.server.asgi')\n"
+            ),
+            "openroi_llm/config/load.py": "def run() -> None:\n    import uvicorn.config\n",
+            "openroi_llm/server/app.py": "import uvicorn\nfrom openroi_llm_conformance import x\n",
+        },
+    )
+    assert violations(tmp_path) == {
+        "openroi_llm/core/__init__.py": ["uvicorn"],
+        "openroi_llm/core/call.py": ["openroi_llm.server", "openroi_llm.server.app"],
+        "openroi_llm/providers/openai.py": ["openroi_llm.server"],
+        "openroi_llm/usage/lazy.py": ["openroi_llm.server.asgi"],
+        "openroi_llm/config/load.py": ["uvicorn.config"],
+        "openroi_llm/server/app.py": ["openroi_llm_conformance", "openroi_llm_conformance.x"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("openroi_llm/core/types.py", "from . import errors\nfrom .errors import Error\n"),
+        ("openroi_llm/core/types.py", "from openroi_llm.serverless import x\nimport uvicornish\n"),
+        ("openroi_llm/usage/read.py", "from ..core import types\nimport httpx\n"),
+        ("openroi_llm/server/app.py", "import uvicorn\nfrom openroi_llm.core import call\n"),
+        ("openroi_llm/core/text.py", "name = 'openroi_llm.server'\n"),
+    ],
+)
+def test_the_check_allows_other_imports(tmp_path: Path, name: str, source: str) -> None:
+    _plant(tmp_path, {name: source})
+    assert violations(tmp_path) == {}

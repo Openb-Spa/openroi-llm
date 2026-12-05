@@ -13,6 +13,6 @@ An agent does NOT execute a spec whose status is not **Approved**. It may do Thi
 | # | Spec | Status |
 |---|---|---|
 | 001 | [Conformance suite and wire recordings](001-conformance-suite/spec.md) | Closed |
-| 002 | [OpenAI-format pass-through engine](002-openai-passthrough/spec.md) | Approved |
+| 002 | [OpenAI-format pass-through engine](002-openai-passthrough/spec.md) | In progress |
 
 The first one is the conformance suite and wire recordings (Architecture, ADR-006).
