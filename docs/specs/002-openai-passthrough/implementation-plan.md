@@ -59,7 +59,7 @@ The next free ADR number is 017.
 
 ### 4. Core types, steps and error table (`core/`)
 
-- Files: `src/openroi_llm/core/` (`Secret`, `TenantContext`, the two step protocols and the runner that applies the budget and fail-closed, the built-in steps, the error table and its body), `tests/core/`.
+- Files: `src/openroi_llm/core/` (`TenantContext` in `tenant.py`, the two step protocols and the runner that applies the budget and fail-closed in `steps.py`, the built-in steps in `builtin_steps.py`, loading replaced steps in `step_loading.py`, the error table and its body in `errors.py`; `Secret` came with step 3), `tests/core/`, `tests/test_boundaries.py` (`core/` never imports `config/`; only `config/_yaml.py` imports `yaml`, ADR-024).
 - Test: `repr` and `str` of a secret never show it; the built-in `authenticate` accepts each tenant's credential and refuses others; `credentials` picks the per-model entry, then `"*"`; a step that raises, returns the wrong type or runs over budget gives 503 `step_failed`; a replaced step loads from `package.module:name`, a wrong one stops the start; every code of the table builds its body; `upstream_code` and `upstream_type` keep only whole numbers and short words.
 - Risk covered: R1 (the contract stays minimal and versioned).
 

@@ -3,6 +3,11 @@
 - **The core is a library** (spec 002, business rule 7): no module under
   ``core/``, ``providers/``, ``usage/`` or ``config/`` imports the server layer,
   ``openroi_llm.server``, or the ASGI server, ``uvicorn``.
+- **The core does not import the configuration**: ``config/`` builds on ``core/``
+  (the secret type, the tenant's name rule, the step reference), and ``core/``
+  names the shapes it reads instead (``TenantCredentials``), so the two never
+  import each other in a cycle.
+- **One module reads YAML** (ADR-024): only ``config/_yaml.py`` imports ``yaml``.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
 
@@ -24,6 +29,8 @@ PACKAGE = "openroi_llm"
 CORE_LAYERS = frozenset({"core", "providers", "usage", "config"})
 FORBIDDEN_IN_CORE = ("openroi_llm.server", "uvicorn")
 FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
+FORBIDDEN_BY_LAYER = {"core": ("openroi_llm.config",)}
+YAML_MODULE = "openroi_llm.config._yaml"
 
 _DYNAMIC_IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 
@@ -85,8 +92,13 @@ def _within(name: str, forbidden: str) -> bool:
 
 def _forbidden_for(module: str) -> tuple[str, ...]:
     parts = module.split(".")
-    in_core = len(parts) > 1 and parts[0] == PACKAGE and parts[1] in CORE_LAYERS
-    return FORBIDDEN_EVERYWHERE + FORBIDDEN_IN_CORE if in_core else FORBIDDEN_EVERYWHERE
+    layer = parts[1] if len(parts) > 1 and parts[0] == PACKAGE else ""
+    forbidden = FORBIDDEN_EVERYWHERE + FORBIDDEN_BY_LAYER.get(layer, ())
+    if layer in CORE_LAYERS:
+        forbidden += FORBIDDEN_IN_CORE
+    if module != YAML_MODULE:
+        forbidden += ("yaml",)
+    return forbidden
 
 
 def violations(src_root: Path) -> dict[str, list[str]]:
@@ -127,8 +139,12 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm/usage/lazy.py": (
                 "import importlib\nimportlib.import_module('openroi_llm.server.asgi')\n"
             ),
-            "openroi_llm/config/load.py": "def run() -> None:\n    import uvicorn.config\n",
+            "openroi_llm/config/load.py": (
+                "import yaml\ndef run() -> None:\n    import uvicorn.config\n"
+            ),
             "openroi_llm/server/app.py": "import uvicorn\nfrom openroi_llm_conformance import x\n",
+            "openroi_llm/core/steps.py": "from ..config.model import Tenant\n",
+            "openroi_llm/core/loads.py": "from yaml import safe_load\n",
         },
     )
     assert violations(tmp_path) == {
@@ -136,8 +152,13 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         "openroi_llm/core/call.py": ["openroi_llm.server", "openroi_llm.server.app"],
         "openroi_llm/providers/openai.py": ["openroi_llm.server"],
         "openroi_llm/usage/lazy.py": ["openroi_llm.server.asgi"],
-        "openroi_llm/config/load.py": ["uvicorn.config"],
+        "openroi_llm/config/load.py": ["yaml", "uvicorn.config"],
         "openroi_llm/server/app.py": ["openroi_llm_conformance", "openroi_llm_conformance.x"],
+        "openroi_llm/core/steps.py": [
+            "openroi_llm.config.model",
+            "openroi_llm.config.model.Tenant",
+        ],
+        "openroi_llm/core/loads.py": ["yaml", "yaml.safe_load"],
     }
 
 
@@ -149,6 +170,9 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         ("openroi_llm/usage/read.py", "from ..core import types\nimport httpx\n"),
         ("openroi_llm/server/app.py", "import uvicorn\nfrom openroi_llm.core import call\n"),
         ("openroi_llm/core/text.py", "name = 'openroi_llm.server'\n"),
+        ("openroi_llm/config/load.py", "from openroi_llm.core.secret import Secret\n"),
+        ("openroi_llm/config/_yaml.py", "import yaml\n"),
+        ("openroi_llm/core/text.py", "import yamlish\nfrom openroi_llm.configs import x\n"),
     ],
 )
 def test_the_check_allows_other_imports(tmp_path: Path, name: str, source: str) -> None:

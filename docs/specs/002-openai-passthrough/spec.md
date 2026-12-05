@@ -54,7 +54,9 @@ Every error the engine answers has the body:
 {"error": {"message": "...", "type": "...", "code": "...", "retryable": false}}
 ```
 
-`code` is one of the words below; `type` is a string; `message` never holds a credential, a configuration value or a header value. An error from the provider also carries `upstream_code` and `upstream_type` when the provider's error has a `code` or a `type` that is a whole number or a short word: at most 64 letters, digits, `_`, `.` or `-`.
+`code` is one of the words below; `type` is a string; `message` never holds a credential, a configuration value or a header value. An error from the provider also carries `upstream_code` and `upstream_type` when the provider's error has a `code` or a `type` that is a whole number or a short word: at most 64 letters, digits, `_`, `.` or `-`. A whole number is a JSON integer, not a boolean or a number with a fraction, of at most 9 digits with an optional minus sign. Each of the two is in the `error` object only when the provider's value is kept; any other value is dropped, not shown.
+
+`type` is one of five words: `authentication_error` for `unauthenticated`; `not_found_error` for `route_not_found` and `model_not_found`; `invalid_request_error` for `method_not_allowed`, `invalid_request` and `credential_in_body`; `server_error` for `step_failed`; `upstream_error` for the four codes that start with `upstream_`. `message` is the engine's fixed text for the code, and for `upstream_error` it names the provider's status; the text is not part of the contract, and a client reads `code`.
 
 | Code | Status | When | Retryable |
 |---|---|---|---|
@@ -109,7 +111,7 @@ The first two steps of the extension contract (P-2). Each is an object with an a
 | `authenticate` | The client credential (a secret value) and the request's route | A `TenantContext`, or `None` to refuse | 401 `unauthenticated` | 503 `step_failed` |
 | `credentials` | The `TenantContext` and the chosen deployment (client model, provider, upstream model, base URL) | An upstream credential (a secret value) | — | 503 `step_failed` |
 
-- **`TenantContext`**: `tenant` (a name: letters, digits, `.`, `_`, `-`, at most 64 characters) and `attributes` (a read-only mapping from short strings to short strings, for the steps that later specs add). It holds no secret.
+- **`TenantContext`**: `tenant` (a name: letters, digits, `.`, `_`, `-`, at most 64 characters) and `attributes` (a read-only mapping from short strings to short strings, for the steps that later specs add). It holds no secret. "Short" means at most 16 attributes; each key follows the name rule, and each value is at most 128 characters of printable ASCII, the space included. A context that breaks a rule cannot be built.
 - **Secret values** are wrapped in a type whose `repr` and `str` never show the value.
 - A failure of `credentials` is recorded in the call's event with its `error_code` and the step's name. A failure of `authenticate` leaves one log line with the step's name and no event (business rule 5). The exception's text is never logged or recorded.
 - A step runs on the event loop and must not block it; a step with blocking work hands it to a thread itself.
@@ -117,6 +119,15 @@ The first two steps of the extension contract (P-2). Each is an object with an a
 **The built-in steps** read the `tenants` section of the configuration. `authenticate` compares the SHA-256 of the client credential with those of every tenant's credentials, using a constant-time comparison. `credentials` returns the tenant's upstream credential for the client model, else the tenant's `"*"` entry; the configuration loader guarantees that one of them exists. Their budget is 1 second.
 
 **Replacing them.** `openroi_llm.steps.authenticate` and `openroi_llm.steps.credentials` may name an importable object (`package.module:name`) that implements the step. It is loaded at start; a wrong one stops the start.
+
+**How a step is called,** where the table above leaves a choice (each the stricter reading):
+
+- The methods are `async def authenticate(credential, route)` and `async def credentials(tenant, deployment)`. `route` is `chat.completions`, `embeddings` or `models`, the values of the event's `route`. `deployment` holds the client model, the provider, the upstream model and the base URL, and nothing else: no secret, no timeout.
+- `failure_mode` is the string `"closed"`. `budget_seconds` is a finite number greater than 0, not a boolean. Both are checked once, at start, for the built-in steps too; the budget read then is the one applied, whatever the object says later.
+- The named object is used as it is: nothing is called to build it, so a reference to a class is refused. An error at start names the configuration key and the reference, and says what is wrong: the module cannot be imported, the attribute is missing, the object declares no `failure_mode` `"closed"`, no valid budget, or no async method of the step's name. It never holds the text of an exception raised by the imported code. A reference that does not have the shape `package.module:name` is not shown.
+- A failure is one of four: the step raised (an exception of its own, `asyncio.CancelledError` included), returned the wrong type, returned a value its contract does not allow, or ran over its budget. A step over its budget is cancelled; one that ignores the cancellation and returns is still over its budget. For `credentials`, a value the contract does not allow is an empty credential or one that is not visible ASCII, since it would not fit a header. Each is 503 `step_failed`, and only the step's name and one of the words `raised`, `wrong_type`, `invalid_value` or `over_budget` leave the step's runner: never the exception, its text or the value returned.
+- A cancellation from outside the step (the client left, the engine is stopping) is not a failure of the step: it goes on as a cancellation, as at any other point of the call, even when the step catches it and returns.
+- The built-in `authenticate` compares the credential with every client credential of every tenant on each call, without stopping at a match, so the time it takes does not tell which tenant matched or where.
 
 ### Per-call event, version 1
 
@@ -232,7 +243,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 4. **No secrets outside environment variables** (§1.9). Credentials are never logged, recorded, echoed or shown by `repr`.
 5. **One call, one event.** Every call of an authenticated tenant produces exactly one event, whatever the way it ends. A request refused before a tenant is known (an unknown route or method, a missing or unknown credential, a failure of `authenticate`) leaves one log line and no event, so that a client without a credential cannot fill the sink.
 6. **Relay, don't rebuild.** Bodies and stream events reach the client as the provider sent them, except for the three stream exceptions of the pass-through contract.
-7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). A test enforces it.
+7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). `config/` builds on `core/` and `core/` never imports `config/`: the built-in steps name the shape of a tenant they read. A test enforces it.
 8. **The adapter interface is internal** in this spec; it is published as version 1 with the second adapter (ADR-003).
 9. **The conformance suite gates the call path** (§1.17). It runs in CI against the engine on every pull request.
 

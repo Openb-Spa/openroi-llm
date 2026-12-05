@@ -38,6 +38,7 @@ from openroi_llm.config.model import (
     Tenant,
 )
 from openroi_llm.core.secret import Secret
+from openroi_llm.core.steps import STEP_REFERENCE
 from openroi_llm.core.tenant import is_tenant_name
 
 CONFIG_VERSION = 1
@@ -57,8 +58,6 @@ _LITELLM_SECTIONS = frozenset({"router_settings", "litellm_settings", "general_s
 
 _SHOWN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
-_STEP_REFERENCE = re.compile(rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})+:{_IDENTIFIER}")
 
 
 class ConfigError(ValueError):
@@ -317,7 +316,7 @@ class _Reader:
             if key in fields:
                 at = f"{where}.{key}"
                 reference = self._string(fields[key], at)
-                if not _STEP_REFERENCE.fullmatch(reference):
+                if not STEP_REFERENCE.fullmatch(reference):
                     self._fail(at, "must be written package.module:name")
                 found[key] = reference
             else:
