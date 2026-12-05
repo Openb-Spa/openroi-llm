@@ -84,6 +84,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-016 [2026-12-01] Continuous integration runs on GitHub Actions.** The workflows live in `.github/workflows/`. They use two third-party actions and no others: `actions/checkout`, which fetches the repository, and `astral-sh/setup-uv`, which installs `uv` (ADR-014); `uv` then provides Python 3.12 and installs from the lock file, so no separate Python action is needed. Each action is pinned by full commit SHA, with its version in a comment (Constitution §1.19): `actions/checkout` v7.0.1 at `3d3c42e5aac5ba805825da76410c181273ba90b1`, and `astral-sh/setup-uv` v10.4.0 at `1db35dd8eee11c5894872e0b383ae6c406cf738d`. Workflows run with read-only permissions and use no secrets. CI calls no service beyond GitHub and the package index. Licenses: MIT.
 - **ADR-017 [2026-12-05] The project license is Apache 2.0.** Decided by the General Manager in spec 002 (Q-1). Reason: it is permissive, carries an explicit patent grant, and is compatible with every dependency approved so far. Consequences: a `LICENSE` file at the repository root, and the license field in both packages, the engine's and the conformance suite's (spec 002, plan step 1). Closes P-1.
 - **ADR-018 [2026-12-05] The engine's package and its tools.** The engine is the package `openroi-llm`, at the repository root: `pyproject.toml`, `src/openroi_llm/`, `tests/` (beside `tests/fixtures/recorded/`), and a `uv.lock` with a hash for every package (Constitution §1.19). It uses the same build backend and tools as the conformance suite: `flit_core` (ADR-013), `uv` (ADR-014), `ruff`, `mypy` and `pytest-cov` (ADR-015), and `pytest` (ADR-011), which for the engine is a development tool, not a runtime dependency. The conformance suite is a development dependency of the engine, installed from its path, so that the engine's tests can run it. The rule stays one-way: the suite never imports the engine, and nothing in the engine's `src/` imports the suite; a test enforces each direction. Decided in spec 002. Licenses: as in those ADRs.
+- **ADR-019 [2026-12-05] `httpx` is the engine's HTTP client.** It reuses the choice of ADR-012, and no reason was found to depart from it (P-5). It is used so that nothing but the configuration chooses a destination or a credential, and nothing is shared between tenants (Constitution §1.10 to §1.12): `trust_env` off, so no proxy or `.netrc` comes from the environment; no cookie kept; redirects never followed; `accept-encoding: identity`, so the engine relays what the provider sent; and one client per tenant and upstream origin, each with its own connection pool. Decided in spec 002. License: BSD-3-Clause.
 
 ## 5. Pending decisions
 
@@ -113,7 +114,7 @@ P-11 was settled for the conformance suite by ADR-010.
 | Component | Used by | License | ADR |
 |---|---|---|---|
 | `pytest` | Conformance suite; engine, development | MIT | ADR-011, ADR-018 |
-| `httpx` | Conformance suite | BSD-3-Clause | ADR-012 |
+| `httpx` | Conformance suite and engine | BSD-3-Clause | ADR-012, ADR-019 |
 | `flit_core` | Conformance suite and engine, build backend | BSD-3-Clause | ADR-013, ADR-018 |
 | `uv` | Conformance suite and engine, lock tool | MIT OR Apache-2.0 | ADR-014, ADR-018 |
 | `ruff` | Conformance suite and engine, development | MIT | ADR-015, ADR-018 |
