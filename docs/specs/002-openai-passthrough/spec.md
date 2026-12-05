@@ -44,7 +44,7 @@ Every route needs a client credential, sent as `Authorization: Bearer <credentia
 
 **Request headers.** The engine reads `authorization` and `x-request-id`. It forwards no client header upstream except `accept`.
 
-**Response headers.** The engine sends `x-openroi-llm-call-id` with the call id on every answer. It echoes `x-request-id` when the client sent one of at most 128 visible ASCII characters. From the provider it relays only `content-type`, and `retry-after` on a 429. It never relays `set-cookie`.
+**Response headers.** The engine sends `x-openroi-llm-call-id` with the call id on every answer. It echoes `x-request-id` when the client sent one of at most 128 visible ASCII characters. From the provider it relays only `content-type` on a status from 200 to 299, and `retry-after` on a 429. An error the engine answers carries its own `content-type: application/json`. It never relays `set-cookie`.
 
 ### Error table, version 1
 
@@ -70,7 +70,7 @@ Every error the engine answers has the body:
 | `upstream_unreachable` | 502 | The connection failed before any answer: refused, reset, name or TLS error | Yes |
 | `upstream_stream_error` | none: an error event | The provider's stream broke, or went silent for longer than the timeout, after the client's 200 was sent | Yes |
 
-The provider's status passes through unchanged. The provider's own message is never passed on, to the client or anywhere else: a provider's error message can quote the prompt (Constitution §1.8). The client learns the status, `upstream_code` and `upstream_type`.
+A provider status from 400 to 599 passes through unchanged. The provider's own message is never passed on, to the client or anywhere else: a provider's error message can quote the prompt (Constitution §1.8). The client learns the status, `upstream_code` and `upstream_type`.
 
 **An error inside a stream** is one server-sent event, `data: {"error": {...}}` with the body above, followed by the end of the response. The engine never sends `[DONE]` after an error.
 
@@ -84,14 +84,15 @@ The destination is always the deployment's `api_base`. Nothing in the request ca
 
 **To the client, not streaming.** A provider answer with a status from 200 to 299 is relayed with its status and its body as received, byte for byte; the engine reads the usage from a parsed copy. A status from 400 to 599 is answered with the provider's status and the `upstream_error` body of the error table, not with the provider's body.
 
-**To the client, streaming.** The engine waits for the provider's status and headers. A status from 400 to 599 is answered as an error of the table, as a plain JSON response. On 200 with `text/event-stream`, the engine answers 200 and relays each server-sent event as it arrives, byte for byte, comments included, flushing each one, with two exceptions:
+**To the client, streaming.** The engine waits for the provider's status and headers. A status from 400 to 599 is answered as an error of the table, as a plain JSON response. On 200 with `text/event-stream`, the engine answers 200 and relays each server-sent event as it arrives, byte for byte, comments included, flushing each one, with three exceptions:
 
 1. When the client did not set `stream_options.include_usage` to `true`, an event whose JSON has an empty `choices` list and a `usage` object is not sent to the client. The engine still reads it.
 2. When the stream breaks or goes silent (see timeouts), the engine sends the error event of the table and ends the response.
+3. When the provider sends an event whose JSON is an object with an `error` member and no `choices`, that event is not sent to the client. The engine sends the error event of the table instead, with `upstream_code` and `upstream_type` when the provider's event has them, and ends the response. The provider's message is not passed on.
 
 Any other answer with a status from 200 to 299 is relayed as a plain response.
 
-**End of a stream.** A stream the provider closes without `data: [DONE]` is relayed as it came, with nothing added, and the call is recorded with outcome `upstream_stream_error`. So is a stream in which the provider sends an event whose JSON is an object with an `error` member and no `choices`: the event is relayed as received. A provider that never sends `[DONE]` has every stream recorded that way; this is a known limit.
+**End of a stream.** A stream the provider closes without `data: [DONE]` is relayed as it came, with nothing added, and the call is recorded with outcome `upstream_stream_error`. So is a stream in which the provider sends an error event (exception 3). A provider that never sends `[DONE]` has every stream recorded that way; this is a known limit.
 
 **Timeouts.** Each deployment has `timeout` seconds. It bounds the wait for the provider's status and headers, and then each wait for the next bytes of the body, streaming or not. A body that stops arriving on a call that is not streaming is answered 504 `upstream_timeout`. A provider that keeps sending comments keeps the stream alive; this is a known limit.
 
@@ -110,7 +111,7 @@ The first two steps of the extension contract (P-2). Each is an object with an a
 
 - **`TenantContext`**: `tenant` (a name: letters, digits, `.`, `_`, `-`, at most 64 characters) and `attributes` (a read-only mapping from short strings to short strings, for the steps that later specs add). It holds no secret.
 - **Secret values** are wrapped in a type whose `repr` and `str` never show the value.
-- A failure is recorded in the call's event with its `error_code` and the step's name; the exception's text is never logged or recorded.
+- A failure of `credentials` is recorded in the call's event with its `error_code` and the step's name. A failure of `authenticate` leaves one log line with the step's name and no event (business rule 5). The exception's text is never logged or recorded.
 - A step runs on the event loop and must not block it; a step with blocking work hands it to a thread itself.
 
 **The built-in steps** read the `tenants` section of the configuration. `authenticate` compares the SHA-256 of the client credential with those of every tenant's credentials, using a constant-time comparison. `credentials` returns the tenant's upstream credential for the client model, else the tenant's `"*"` entry; with neither, the step fails and the call is answered 503 `step_failed`. Their budget is 1 second.
@@ -218,7 +219,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 3. **Metadata only** (§1.8). Prompts, responses, provider messages and tool content never reach a log, an event or an error message the engine writes, at any log level.
 4. **No secrets outside environment variables** (§1.9). Credentials are never logged, recorded, echoed or shown by `repr`.
 5. **One call, one event.** Every call of an authenticated tenant produces exactly one event, whatever the way it ends. A request refused before a tenant is known (an unknown route or method, a missing or unknown credential, a failure of `authenticate`) leaves one log line and no event, so that a client without a credential cannot fill the sink.
-6. **Relay, don't rebuild.** Bodies and stream events reach the client as the provider sent them, except for the two stream exceptions of the pass-through contract.
+6. **Relay, don't rebuild.** Bodies and stream events reach the client as the provider sent them, except for the three stream exceptions of the pass-through contract.
 7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). A test enforces it.
 8. **The adapter interface is internal** in this spec; it is published as version 1 with the second adapter (ADR-003).
 9. **The conformance suite gates the call path** (§1.17). It runs in CI against the engine on every pull request.
@@ -232,7 +233,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - **The provider answers 200 to a streaming call with a JSON body:** relayed as a plain response, usage read from it.
 - **The client disconnects while the engine waits for the provider's headers:** the upstream request is abandoned; outcome `client_disconnect`, `status` null.
 - **A provider error body that is not JSON:** answered like any provider error, without `upstream_code` or `upstream_type`.
-- **A step that runs over its budget:** cancelled, 503 `step_failed`, recorded with the step's name.
+- **A step that runs over its budget:** cancelled, 503 `step_failed`. The step's name goes into the event for `credentials`, and into a log line for `authenticate`.
 - **The provider sends `set-cookie`:** never relayed, never kept, never sent on a later request.
 - **Two configured models with the same `api_base` and different tenants:** each tenant uses its own HTTP client for that origin.
 

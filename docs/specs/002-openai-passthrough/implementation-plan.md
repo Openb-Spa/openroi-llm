@@ -1,6 +1,6 @@
 # Implementation plan — 002 OpenAI-format pass-through engine
 
-**Status:** Approved by the General Manager on 2026-12-05, together with `spec.md`. No source code is written before this plan is committed (PAD §6).
+**Status:** Approved by the General Manager on 2026-12-05. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-05.
 
@@ -83,7 +83,7 @@ The next free ADR number is 017.
 
 ### 8. The call (`core/call.py`)
 
-- Files: `src/openroi_llm/core/call.py` (the one async call function: order of checks, refused fields, non-streaming and streaming paths, the two stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `tests/call/`.
+- Files: `src/openroi_llm/core/call.py` (the one async call function: order of checks, refused fields, non-streaming and streaming paths, the three stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `tests/call/`.
 - Test: driven without a server, against the suite's fake provider replaying every v1 recording: bodies equal as JSON, stream events byte for byte; each code of the error table; each outcome; a stream without `[DONE]` and a stream with an error event; no event before authentication; the provider's message reaches neither the client nor the event.
 - Risks covered: R5, R6, R7.
 
