@@ -82,6 +82,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-014 [2026-11-30] `uv` is the lock tool.** `conformance/uv.lock` records a hash for every package, as Constitution §1.19 requires. It is a tool, not a package dependency: nothing imports it. Transitive packages get no ADR of their own; the lock file pins them and section 6 lists their licenses. License: MIT OR Apache-2.0.
 - **ADR-015 [2026-11-30] Development tools of the conformance suite: `ruff`, `mypy` and `pytest-cov`.** `ruff` and `mypy` are named in Constitution §2; `pytest-cov` measures the coverage that spec 001 requires. Development only: they are not runtime dependencies of the package. Licenses: MIT.
 - **ADR-016 [2026-12-01] Continuous integration runs on GitHub Actions.** The workflows live in `.github/workflows/`. They use two third-party actions and no others: `actions/checkout`, which fetches the repository, and `astral-sh/setup-uv`, which installs `uv` (ADR-014); `uv` then provides Python 3.12 and installs from the lock file, so no separate Python action is needed. Each action is pinned by full commit SHA, with its version in a comment (Constitution §1.19): `actions/checkout` v7.0.1 at `3d3c42e5aac5ba805825da76410c181273ba90b1`, and `astral-sh/setup-uv` v10.4.0 at `1db35dd8eee11c5894872e0b383ae6c406cf738d`. Workflows run with read-only permissions and use no secrets. CI calls no service beyond GitHub and the package index. Licenses: MIT.
+- **ADR-017 [2026-12-05] The project license is Apache 2.0.** Decided by the General Manager in spec 002 (Q-1). Reason: it is permissive, carries an explicit patent grant, and is compatible with every dependency approved so far. Consequences: a `LICENSE` file at the repository root, and the license field in both packages, the engine's and the conformance suite's (spec 002, plan step 1). Closes P-1.
 
 ## 5. Pending decisions
 
@@ -89,7 +90,6 @@ These are not ADRs yet.
 
 | # | Topic | Proposal |
 |---|---|---|
-| P-1 | Project license | Apache 2.0, to be confirmed |
 | P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | The project's own contract; the adapter, outside the core |
 | P-3 | Schema of the per-call event | The project's own, and generic |
 | P-5 | Base dependencies: ASGI server, HTTP client, YAML, validation | One ADR for each, in the Plan phase. The HTTP client is settled by ADR-012 for the conformance suite |
@@ -100,6 +100,8 @@ These are not ADRs yet.
 | P-10 | `/v1/completions` in the first phase | No proposal yet |
 | P-12 | Price catalog | No: the engine does not price calls |
 | P-13 | Masking: identifiers to start with | RUT, CUIT, CPF and RFC |
+
+P-1 (license) was settled by ADR-017.
 
 P-4 (repository language) was settled by ADR-009.
 
