@@ -158,6 +158,17 @@ One JSON object per call (P-3), handed to the sink when the call ends, on every 
 
 **Outcomes.** `ok`: a provider answer with a status from 200 to 299 was delivered whole. `error`: the client was answered an error of the table before any streaming began, a provider's error status included. `upstream_stream_error`: after the client's 200, the stream broke, went silent, carried a provider's error event or ended without `[DONE]`. `client_disconnect`: the client left first. `cancelled`: the engine stopped the call, at shutdown.
 
+**What an event holds,** where the table leaves a choice; each is the stricter reading, and widening one later is a compatible change:
+
+- `call_id` is 32 lowercase hexadecimal characters: 128 random bits from the operating system's secure source, so it cannot be guessed. `client_request_id` is the echoed value, 1 to 128 visible ASCII characters. `tenant` follows the tenant's name rule.
+- `model` and `deployment` are both set or both null. `model` is the `model_name` of the chosen deployment, never the text the client sent, and never `"*"`.
+- `error_code` is a code of the table. `failed_step` is `credentials` only with `step_failed`.
+- The fields agree with each other: `ok` has a status from 200 to 299 and no `error_code`; `error` has a status and an `error_code` other than `upstream_stream_error`; `upstream_stream_error` goes with status 200 and the code `upstream_stream_error`, and only with them; `upstream_error` has an `upstream_status`; a call with no `upstream_attempts` has no `upstream_status` and no `upstream_headers_at`; `inconsistent` has no counters; counters and `usage_error` come with the `raw_usage` they were read from.
+- `raw_usage` is a JSON object, copied when the event is built: later changes to the provider's parsed block do not reach it. It holds finite numbers only, at most 32 levels deep.
+- Times carry their time zone and are written in UTC as `2026-12-09T08:15:30.123Z`, the milliseconds truncated. They never go backwards: `started_at`, then `upstream_headers_at`, then `ended_at`.
+- An event that breaks one of these rules is refused when it is built, with a message that names the field and never shows the value.
+- A line is one JSON object, compact, its keys in the order of the table, ending in `\n`. It is ASCII only: every other character is written as a `\u` escape, so no value can put a raw line break, `U+2028` included, inside a line. ASCII is valid UTF-8.
+
 **Disjoint counters,** from the OpenAI usage block:
 
 | Counter | Source |
@@ -180,7 +191,18 @@ A block without a whole `prompt_tokens`, a chat block without a whole `completio
 **The sink.** A JSON Lines file, one line per call, appended and flushed when the call ends, written off the event loop through a bounded queue. When the queue is full the call waits: a lost line is a lost usage count. The queue is drained at shutdown. A write error is logged with the call id and the sink keeps trying with the next event. `format` chooses what is written:
 
 - `event`: the event above.
-- `observation-v1`: the projection that observation schema v1 of spec 001 defines (`schema_version`, `call_id`, `client_request_id`, `tenant`, `model`, `outcome`, `upstream_attempts`, `usage`, `raw_usage`), for the calls of `chat.completions` and `embeddings` that have a model.
+- `observation-v1`: the projection that observation schema v1 of spec 001 defines (`schema_version`, `call_id`, `client_request_id`, `tenant`, `model`, `outcome`, `upstream_attempts`, `usage`, `raw_usage`), for the calls of `chat.completions` and `embeddings` that have a model. Any other call, a `models` call or a call with no configured model, writes nothing in this format; it still has its event and its log line.
+
+**How the sink writes,** where the paragraph above leaves a choice:
+
+- The file is opened at start, for appending: an existing file is never truncated and keeps its permissions. A file the engine creates has mode `0600` on POSIX; on Windows it takes its directory's permissions. A missing directory, or a path that cannot be opened or is not a regular file, stops the start with an error that names `openroi_llm.events.path` and a reason word (`EACCES`), never the path.
+- One writer takes the events from the queue in order and writes each line with one write call, in a thread of the sink's own, so the event loop never waits on the disk. A second call follows only a short write. "Flushed" means handed to the operating system by that call: there is no `fsync`, so a power loss can lose lines the system had not yet stored.
+- The queue holds `queue_size` lines. When it is full, the call's `emit` waits: nothing is dropped. An `emit` cancelled while it waits still queues its line.
+- A write that fails is logged at ERROR as `event_not_written`, with the call id and the error's symbolic name (`ENOSPC`), or `unexpected`, and the sink writes the next event. If part of the line went out before the failure, the next line starts with a newline so that it stays whole; the broken part stays in the file, where a strict reader, the suite's among them, stops at it.
+- At stop the sink takes no more events and drains the queue for at most 10 seconds. Past that, each event not written, whether queued, being written or still waiting to be queued, is logged as `event_not_written` with the reason `drain_timeout`, then one `sink_drain_timeout` line gives their number. A write still running at that point may or may not land; the file is closed after it.
+- The sink keeps the file open and never reopens it. A file renamed while open keeps receiving lines under its new name; one deleted on POSIX receives lines nobody can read; on Windows an open file cannot be renamed or deleted. Rotating the file needs a copy and a truncation, or a restart: rotation is not handled in this spec.
+- One engine writes one file. Two processes appending to the same file are not supported: on Windows an append is not atomic across processes.
+- The sink opens the one local path it is given and calls no network API (§1.11). A path on a network file system is the operator's choice.
 
 ### Configuration, version 1
 
@@ -244,6 +266,19 @@ openroi_llm:
 
 The engine writes one line per call at INFO, and its own start, stop and error lines, with structured fields only: call id, tenant, route, client model, deployment, status, outcome, error code, failed step and durations. No log statement takes a body, a header value, a provider message or an exception's text. The loggers of the HTTP client and the ASGI server are kept at WARNING or above whatever level the configuration sets, and the ASGI server's access log is off. The canary test does not rely on that cap: it lowers every logger to DEBUG itself.
 
+**How the engine logs,** where the paragraph above leaves a choice:
+
+- A line is one JSON object, ASCII only, ending in `\n`: `time` (UTC, RFC 3339 with milliseconds), `level`, `logger`, `event`, then the fields of that event:
+  - `call`, at INFO: `call_id`, `tenant`, `route`, `model`, `deployment`, `stream`, `status`, `outcome`, `error_code`, `failed_step`, `step_failure` (`raised`, `wrong_type`, `invalid_value` or `over_budget`, when a step failed), `upstream_status`, `duration_ms` and `upstream_headers_ms`. It is made from the call's event, so it holds nothing the event could not.
+  - `refused`, at INFO, for a request refused before a tenant was known (business rule 5): `call_id`, `route` (null for a path the engine does not serve), `status`, `error_code`, `failed_step` (`authenticate` or null), `step_failure` and `duration_ms`. It has no tenant.
+  - `engine_started` (`tenants`, `models`, `event_format`) and `engine_stopped` (`cancelled_calls`), at INFO.
+  - `event_not_written` (`call_id`, `reason`), `sink_drain_timeout` (`unwritten`, `drain_timeout_ms`) and `internal_error` (`call_id` or null, `where`, one of `call`, `sink`, `server`, `startup` and `shutdown`, and `error_class`, the name of an exception's class), at ERROR.
+- The engine logs only through one function per event. Each takes typed fields, checked when it is called: a value outside its field's shape is refused, with a message that does not show it. There is no function that takes a message. A test reads every module of the engine: only the logging module imports Python's `logging`, and nothing calls `.exception()`, passes `exc_info` or `stack_info`, imports `traceback` or calls `print`.
+- Any other record, a third-party library's or one written to the engine's logger without fields, is written as `time`, `level`, `logger` and `event` set to `third_party` or `unstructured`: never its message, its arguments or its traceback, at any level. A logger name outside `[A-Za-z0-9_.-]{1,128}` is written `[other]`. A record that cannot be written is dropped, never printed to standard error as Python does by default.
+- The configured level applies to the root logger and the engine's. These loggers are kept at WARNING or above: `asyncio`, `concurrent.futures`, `h11`, `h2`, `hpack`, `httpcore`, `httpx`, `py.warnings` (Python's warnings are sent there), `uvicorn`, `uvicorn.access` and `uvicorn.error`.
+- `logging.path` is opened like the event file: appended to, created with mode `0600` on POSIX, and an error names `openroi_llm.logging.path`. Without it, lines go to standard error.
+- A line is written by the thread that logs, when it logs: a slow log destination slows the call that logs.
+
 ## Business rules
 
 1. **No state shared between tenants on the call path** (§1.12). Each tenant has its own HTTP client per upstream origin, with its own connection pool. No client keeps cookies. This spec has no cache, cooldown, health or limit; when later specs add them, their keys carry tenant and credential.
@@ -252,7 +287,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 4. **No secrets outside environment variables** (§1.9). Credentials are never logged, recorded, echoed or shown by `repr`.
 5. **One call, one event.** Every call of an authenticated tenant produces exactly one event, whatever the way it ends. A request refused before a tenant is known (an unknown route or method, a missing or unknown credential, a failure of `authenticate`) leaves one log line and no event, so that a client without a credential cannot fill the sink.
 6. **Relay, don't rebuild.** Bodies and stream events reach the client as the provider sent them, except for the three stream exceptions of the pass-through contract.
-7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). `config/` builds on `core/` and `core/` never imports `config/`: the built-in steps name the shape of a tenant they read. A test enforces it.
+7. **The core is a library.** `core/`, `providers/`, `usage/` and `config/` import nothing from `server/` or from the ASGI server; the server is a layer on top of one async call function (P-7). `config/` builds on `core/` and `core/` never imports `config/`: the built-in steps name the shape of a tenant they read. The logging module and the event sink import nothing from `config/` either, so that `core/` may log; `core/` hands its events to the shape of a sink and never imports the file sink. A test enforces it.
 8. **The adapter interface is internal** in this spec; it is published as version 1 with the second adapter (ADR-003).
 9. **The conformance suite gates the call path** (§1.17). It runs in CI against the engine on every pull request.
 
