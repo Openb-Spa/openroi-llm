@@ -9,6 +9,8 @@
   import each other in a cycle.
 - **Usage reads only what it is given**: ``usage/`` imports nothing from
   ``config/`` or ``providers/``.
+- **Adapters take the core's objects**: ``providers/`` imports nothing from
+  ``config/``, the sink or the logging module; it is given what it needs.
 - **The core hands events to a protocol**: ``core/`` never imports the file
   sink, ``openroi_llm.sink``; it names the ``EventSink`` shape instead.
 - **Logging and the sink sit below the configuration**: ``openroi_llm.logging``
@@ -40,6 +42,7 @@ FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
 FORBIDDEN_BY_LAYER = {
     "core": ("openroi_llm.config", "openroi_llm.sink"),
     "usage": ("openroi_llm.config", "openroi_llm.providers"),
+    "providers": ("openroi_llm.config", "openroi_llm.sink", "openroi_llm.logging"),
     "logging": (
         "openroi_llm.config",
         "openroi_llm.providers",
@@ -167,6 +170,7 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm/usage/counts.py": (
                 "from ..providers import openai\nimport openroi_llm.config\n"
             ),
+            "openroi_llm/providers/pool.py": "from openroi_llm.config import Config\n",
             "openroi_llm/core/emit.py": "from openroi_llm.sink import JsonLinesSink\n",
             "openroi_llm/logging.py": "from .config import model\nimport uvicorn\n",
             "openroi_llm/sink.py": "from openroi_llm.config.model import EventsConfig\n",
@@ -189,6 +193,7 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm.providers.openai",
             "openroi_llm.config",
         ],
+        "openroi_llm/providers/pool.py": ["openroi_llm.config", "openroi_llm.config.Config"],
         "openroi_llm/core/emit.py": ["openroi_llm.sink", "openroi_llm.sink.JsonLinesSink"],
         "openroi_llm/logging.py": [
             "openroi_llm.config",
