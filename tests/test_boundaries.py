@@ -9,6 +9,12 @@
   import each other in a cycle.
 - **Usage reads only what it is given**: ``usage/`` imports nothing from
   ``config/`` or ``providers/``.
+- **The core hands events to a protocol**: ``core/`` never imports the file
+  sink, ``openroi_llm.sink``; it names the ``EventSink`` shape instead.
+- **Logging and the sink sit below the configuration**: ``openroi_llm.logging``
+  imports nothing from ``config/``, ``providers/``, the sink, the server layer
+  or ``uvicorn``, so that ``core/`` may log; ``openroi_llm.sink`` imports nothing
+  from ``config/``, the server layer or ``uvicorn``.
 - **One module reads YAML** (ADR-024): only ``config/_yaml.py`` imports ``yaml``.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
@@ -32,8 +38,16 @@ CORE_LAYERS = frozenset({"core", "providers", "usage", "config"})
 FORBIDDEN_IN_CORE = ("openroi_llm.server", "uvicorn")
 FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
 FORBIDDEN_BY_LAYER = {
-    "core": ("openroi_llm.config",),
+    "core": ("openroi_llm.config", "openroi_llm.sink"),
     "usage": ("openroi_llm.config", "openroi_llm.providers"),
+    "logging": (
+        "openroi_llm.config",
+        "openroi_llm.providers",
+        "openroi_llm.sink",
+        "openroi_llm.server",
+        "uvicorn",
+    ),
+    "sink": ("openroi_llm.config", "openroi_llm.server", "uvicorn"),
 }
 YAML_MODULE = "openroi_llm.config._yaml"
 
@@ -153,6 +167,9 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm/usage/counts.py": (
                 "from ..providers import openai\nimport openroi_llm.config\n"
             ),
+            "openroi_llm/core/emit.py": "from openroi_llm.sink import JsonLinesSink\n",
+            "openroi_llm/logging.py": "from .config import model\nimport uvicorn\n",
+            "openroi_llm/sink.py": "from openroi_llm.config.model import EventsConfig\n",
         },
     )
     assert violations(tmp_path) == {
@@ -172,6 +189,16 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm.providers.openai",
             "openroi_llm.config",
         ],
+        "openroi_llm/core/emit.py": ["openroi_llm.sink", "openroi_llm.sink.JsonLinesSink"],
+        "openroi_llm/logging.py": [
+            "openroi_llm.config",
+            "openroi_llm.config.model",
+            "uvicorn",
+        ],
+        "openroi_llm/sink.py": [
+            "openroi_llm.config.model",
+            "openroi_llm.config.model.EventsConfig",
+        ],
     }
 
 
@@ -186,6 +213,9 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         ("openroi_llm/config/load.py", "from openroi_llm.core.secret import Secret\n"),
         ("openroi_llm/config/_yaml.py", "import yaml\n"),
         ("openroi_llm/core/text.py", "import yamlish\nfrom openroi_llm.configs import x\n"),
+        ("openroi_llm/core/call.py", "from openroi_llm.logging import log_call\n"),
+        ("openroi_llm/sink.py", "from openroi_llm.logging import log_event_not_written\n"),
+        ("openroi_llm/config/model.py", "from openroi_llm.logging import LogLevel\n"),
     ],
 )
 def test_the_check_allows_other_imports(tmp_path: Path, name: str, source: str) -> None:

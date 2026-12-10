@@ -71,7 +71,7 @@ The next free ADR number is 017.
 
 ### 6. Event, sink and logging
 
-- Files: `src/openroi_llm/core/event.py`, `src/openroi_llm/sink.py` (JSON Lines, bounded queue, `event` and `observation-v1` formats, drain on stop), `src/openroi_llm/logging.py` (metadata-only fields, third-party loggers capped), `tests/sink/`, `tests/logging/`.
+- Files: `src/openroi_llm/core/event.py` (the event, its two lines and the `EventSink` shape), `src/openroi_llm/sink.py` (JSON Lines, bounded queue, `event` and `observation-v1` formats, drain on stop), `src/openroi_llm/logging.py` (metadata-only fields, third-party loggers capped), `src/openroi_llm/config/model.py` (takes `EventFormat` and `LogLevel` from those modules), `tests/core/test_event.py`, `tests/sink/`, `tests/logging/`, `tests/test_boundaries.py` (`core/` never imports the sink; logging and the sink never import `config/`), `pyproject.toml` (mypy reads the suite's types, for the tests that use its reader).
 - Test: the `observation-v1` lines are read by the suite's own strict reader; a full queue makes the writer wait and loses nothing; a write error is logged with the call id and the next event is written; the third-party loggers stay at WARNING when the configuration says DEBUG.
 - Risks covered: R4, R5.
 
