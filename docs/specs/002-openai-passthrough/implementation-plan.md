@@ -77,7 +77,7 @@ The next free ADR number is 017.
 
 ### 7. OpenAI adapter (`providers/openai`)
 
-- Files: `src/openroi_llm/providers/openai.py` (internal adapter: builds the upstream request, one `httpx` client per tenant and origin, created on first use and kept while the process lives, which bounds them by tenants × configured origins), `tests/providers/`.
+- Files: `src/openroi_llm/providers/openai.py` (internal adapter: builds the upstream request), `src/openroi_llm/providers/http.py` (one `httpx` client per tenant and origin, created on first use and kept while the process lives, which bounds them by tenants × configured origins; the answer and the failures the call maps), `tests/providers/`, `tests/test_boundaries.py` (`providers/` imports nothing from `config/`, the logging module or the sink). `httpx` is added to the engine in its own commit before (Constitution §1.5).
 - Test: the upstream request carries only the allowed headers and the replaced `model`, and forces `include_usage` on a stream; `seed` and every other field pass unchanged; no proxy or `.netrc` from the environment; a `set-cookie` from the provider is never sent on a later request of any tenant; a 3xx is never followed; a stalled pool of one tenant does not block another's call.
 - Risks covered: R2, R3.
 
