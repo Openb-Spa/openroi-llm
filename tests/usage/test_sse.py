@@ -314,6 +314,10 @@ def test_an_error_member_beside_choices_is_not_a_provider_error() -> None:
         b"data:[DONE]\n\n",
         b"data: [DONE]\r\n\r\n",
         b": comment\ndata: [DONE]\n\n",
+        b"\xef\xbb\xbfdata: [DONE]\n\n",
+        b"event: done\ndata: [DONE]\n\n",
+        b"id: 1\nretry: 5\ndata: [DONE]\n\n",
+        b"data:[DONE]\r\n\r\n",
     ],
 )
 def test_done(event: bytes) -> None:
@@ -326,9 +330,6 @@ def test_done(event: bytes) -> None:
         b"data:  [DONE]\n\n",
         b"data: [DONE] \n\n",
         b"data: [done]\n\n",
-        b"\xef\xbb\xbfdata: [DONE]\n\n",
-        b"event: done\ndata: [DONE]\n\n",
-        b"id: 1\ndata: [DONE]\n\n",
         b"data: [DONE]\ndata: [DONE]\n\n",
         b"data\n\n",
         b"retry: 10\n\n",
@@ -340,7 +341,6 @@ def test_done(event: bytes) -> None:
         b'data: "text"\n\n',
         b'data: {"usage": NaN}\n\n',
         b"data: " + b"[" * 100_000 + b"\n\n",
-        b'data: {"choices": [],\ndata: "usage": {}}\n\n',
     ],
 )
 def test_events_classified_as_other(event: bytes) -> None:
@@ -388,3 +388,60 @@ def test_a_canary_in_content_and_errors_reaches_nothing(caplog: pytest.LogCaptur
     assert CANARY not in repr(end)
     assert CANARY not in str(caught.value)
     assert CANARY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        b'data: {"choices": [],\ndata: "usage": {"prompt_tokens": 1}}\n\n',
+        b'event: message\nid: 7\ndata: {"choices": [], "usage": {"prompt_tokens": 1}}\n\n',
+        b'\xef\xbb\xbfdata: {"choices": [], "usage": {"prompt_tokens": 1}}\r\n\r\n',
+    ],
+)
+def test_a_usage_only_event_is_read_whatever_its_other_fields(event: bytes) -> None:
+    assert classify(event) == EventInfo("usage_only", usage={"prompt_tokens": 1})
+
+
+def _error_events() -> list[bytes]:
+    message = CANARY.encode()
+    body = b'{"error": {"message": "' + message + b'", "code": 429, "type": "rate_limit"}}'
+    return [
+        b"event: error\ndata: " + body + b"\n\n",
+        b"id: 3\ndata: " + body + b"\n\n",
+        b"retry: 100\n: note\ndata: " + body + b"\n\n",
+        b'data: {"error": {"message":\ndata: "' + message + b'",\ndata: "code": 429,'
+        b' "type": "rate_limit"}}\n\n',
+        b"\xef\xbb\xbfdata: " + body + b"\r\n\r\n",
+        b'data: {"error": {"message": "'
+        + message
+        + b'\xff", "code": 429, "type": "rate_limit"}}\n\n',
+    ]
+
+
+@pytest.mark.parametrize("event", _error_events())
+def test_a_provider_error_is_read_whatever_its_other_fields_and_lines(event: bytes) -> None:
+    info = classify(event)
+    assert info == EventInfo("provider_error", error_code=429, error_type="rate_limit")
+    assert CANARY not in repr(info)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"data: " + CANARY.encode() + b"\n\n",
+        b'data: {"message": "' + CANARY.encode() + b'"}\n\n',
+        b'data: {"choices": [{"delta": {}}], "error": "x"}\n\n',
+        b"\n",
+    ],
+)
+def test_an_event_named_error_is_a_provider_error_whatever_its_data(data: bytes) -> None:
+    info = classify(b"event: error\n" + data)
+    assert (info.kind, info.error_code, info.error_type) == ("provider_error", None, None)
+    assert CANARY not in repr(info)
+
+
+def test_fields_other_than_data_never_change_the_bytes_relayed() -> None:
+    stream = b"id: 1\nevent: message\ndata: {}\n\n: keep-alive\n\nretry: 5\ndata: [DONE]\n\n"
+    events, end = split(stream, [], 64)
+    assert b"".join(events) == stream
+    assert end.trailing == b""
