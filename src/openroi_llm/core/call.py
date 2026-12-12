@@ -1,0 +1,661 @@
+"""The call (spec 002): one async function from a client's request to its answer and its event.
+
+``handle_call`` takes a request that no transport has interpreted (method, path,
+headers, a body it reads itself, and an event set when the client goes away)
+and writes the answer through a ``Responder``. The server layer (step 9) only
+moves bytes: every rule of the client API is applied here, the route and the
+method included, so each answer the engine can give is testable without a
+server.
+
+The order of checks is the spec's: route, method, client credential
+(``authenticate``), then the body (size and JSON, refused fields, ``model``),
+the deployment, and last the ``credentials`` step. Until a tenant is known a
+refusal leaves one log line and no event (business rule 5). From then on, the
+call runs as a task of its own, watched against the client's departure and the
+engine's stop, and one ``finally`` hands its event to the sink and writes its
+log line, whatever the way it ends.
+"""
+
+import asyncio
+import contextlib
+import json
+import re
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Final, Literal, NoReturn, Protocol
+
+from openroi_llm.core.errors import (
+    EngineError,
+    engine_error,
+    upstream_error,
+    upstream_stream_error,
+)
+from openroi_llm.core.event import (
+    CallEvent,
+    DeploymentRecord,
+    EventError,
+    EventSink,
+    Outcome,
+    new_call_id,
+    utc_now,
+)
+from openroi_llm.core.secret import Secret
+from openroi_llm.core.steps import (
+    DeploymentView,
+    FailureReason,
+    ReadySteps,
+    Route,
+    StepFailure,
+    run_authenticate,
+    run_credentials,
+)
+from openroi_llm.core.tenant import TenantContext
+from openroi_llm.logging import log_call, log_internal_error, log_refused
+from openroi_llm.providers.http import (
+    ClientPool,
+    UpstreamBodyBrokenError,
+    UpstreamBodyTimeoutError,
+    UpstreamError,
+    UpstreamResponse,
+    UpstreamTimeoutError,
+    UpstreamUnreachableError,
+)
+from openroi_llm.providers.openai import Endpoint, build_request
+from openroi_llm.usage.counters import NO_USAGE, StreamUsage, UsageReading, read_usage
+from openroi_llm.usage.sse import (
+    DEFAULT_MAX_EVENT_BYTES,
+    EventInfo,
+    SseEventTooLarge,
+    SseSplitter,
+    classify,
+)
+
+CALL_ID_HEADER: Final = "x-openroi-llm-call-id"
+REQUEST_ID_HEADER: Final = "x-request-id"
+JSON_TYPE: Final = "application/json"
+ERROR_BODY_READ_BYTES: Final = 65_536
+"""How much of a provider's error body is read, for its ``code`` and ``type``."""
+
+ROUTES: Final[Mapping[str, tuple[Route, str]]] = {
+    "/v1/chat/completions": ("chat.completions", "POST"),
+    "/v1/embeddings": ("embeddings", "POST"),
+    "/v1/models": ("models", "GET"),
+}
+REFUSED_FIELDS: Final = (
+    "api_key",
+    "api_base",
+    "base_url",
+    "api_version",
+    "organization",
+    "extra_headers",
+    "headers",
+    "custom_llm_provider",
+)
+
+_BEARER = re.compile(r"(?i:bearer) +([!-~]+)")
+_REQUEST_ID = re.compile(r"[!-~]{1,128}")
+_ACCEPT = re.compile(r"[\t -~]{1,1024}")
+_HEADER_VALUE = re.compile(r"[ -~]{1,256}")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+@dataclass(frozen=True, slots=True)
+class Upstream:
+    """Where a client model's calls go: the deployment and its timeout."""
+
+    deployment: DeploymentView
+    timeout_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
+class Engine:
+    """What a call needs, built once at start by the server layer."""
+
+    steps: ReadySteps
+    deployments: Mapping[str, Upstream]
+    """By client model, in the order of the configuration."""
+    pool: ClientPool
+    sink: EventSink
+    max_body_bytes: int
+    max_event_bytes: int = DEFAULT_MAX_EVENT_BYTES
+
+
+BodyReader = Callable[[int], Awaitable[bytes | None]]
+"""Reads the client's body: at most ``limit`` bytes, or ``None`` when it is longer.
+
+It raises ``ClientGoneError`` when the client goes away while it reads.
+"""
+
+
+class ClientGoneError(Exception):
+    """Raised by a ``Responder`` when the client has gone and nothing more can be sent."""
+
+
+class Responder(Protocol):
+    """Where the answer goes. ``send`` with ``more=False`` ends the answer."""
+
+    async def start(self, status: int, headers: Sequence[tuple[str, str]]) -> None: ...
+
+    async def send(self, data: bytes, *, more: bool) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ClientRequest:
+    """A client's request, as the server received it. Header names are lowercase."""
+
+    method: str
+    path: str
+    headers: Sequence[tuple[str, str]] = field(repr=False)
+    read_body: BodyReader = field(repr=False)
+    client_gone: asyncio.Event = field(repr=False)
+
+
+@dataclass(slots=True)
+class _State:
+    """What the call has learned so far: the event is made of it."""
+
+    call_id: str
+    started_at: datetime
+    request_id: str | None
+    route: Route | None = None
+    stream: bool = False
+    model: str | None = None
+    upstream: Upstream | None = None
+    status: int | None = None
+    ended: bool = False
+    error_code: EngineError | None = None
+    failed_step: Literal["credentials"] | None = None
+    step_failure: FailureReason | None = None
+    upstream_attempts: int = 0
+    upstream_status: int | None = None
+    upstream_headers_at: datetime | None = None
+    usage: UsageReading = NO_USAGE
+    outcome: Outcome | None = None
+
+    def headers(self, *extra: tuple[str, str]) -> list[tuple[str, str]]:
+        found = [(CALL_ID_HEADER, self.call_id)]
+        if self.request_id is not None:
+            found.append((REQUEST_ID_HEADER, self.request_id))
+        return [*found, *extra]
+
+
+class _Answer:
+    """The responder, as the call uses it: it keeps the status sent and whether it ended."""
+
+    def __init__(self, responder: Responder, state: _State) -> None:
+        self._responder = responder
+        self._state = state
+
+    @property
+    def started(self) -> bool:
+        return self._state.status is not None
+
+    async def start(self, status: int, *extra: tuple[str, str]) -> None:
+        await self._responder.start(status, self._state.headers(*extra))
+        self._state.status = status
+
+    async def send(self, data: bytes) -> None:
+        await self._responder.send(data, more=True)
+
+    async def end(self, data: bytes = b"") -> None:
+        self._state.ended = True
+        await self._responder.send(data, more=False)
+
+    async def plain(self, status: int, body: bytes, *extra: tuple[str, str]) -> None:
+        await self.start(status, *extra)
+        await self.end(body)
+
+    async def error(self, error: EngineError, *extra: tuple[str, str]) -> None:
+        """Answer ``error`` as a plain JSON response, and record it."""
+        self._state.error_code = error
+        self._state.outcome = "error"
+        status = error.status
+        assert status is not None
+        await self.plain(status, error.json_bytes(), ("content-type", JSON_TYPE), *extra)
+
+
+def _values(headers: Sequence[tuple[str, str]], name: str) -> list[str]:
+    return [value for key, value in headers if key == name]
+
+
+def _bearer(headers: Sequence[tuple[str, str]]) -> Secret | None:
+    values = _values(headers, "authorization")
+    if len(values) != 1:
+        return None
+    found = _BEARER.fullmatch(values[0].strip())
+    return None if found is None else Secret(found.group(1))
+
+
+def _request_id(headers: Sequence[tuple[str, str]]) -> str | None:
+    values = _values(headers, REQUEST_ID_HEADER)
+    if len(values) == 1 and _REQUEST_ID.fullmatch(values[0]):
+        return values[0]
+    return None
+
+
+def _accept(headers: Sequence[tuple[str, str]]) -> str | None:
+    values = _values(headers, "accept")
+    if not values:
+        return None
+    joined = ", ".join(values)
+    return joined if _ACCEPT.fullmatch(joined) else None
+
+
+def _provider_header(value: str | None) -> str | None:
+    return value if value is not None and _HEADER_VALUE.fullmatch(value) else None
+
+
+def _reject_constant(_name: str) -> NoReturn:
+    raise ValueError("NaN and Infinity are not JSON")
+
+
+def _parse_json(raw: bytes) -> object:
+    """``raw`` as strict JSON, or ``None``: UTF-8, no NaN or Infinity."""
+    try:
+        return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
+def _is_event_stream(content_type: str | None) -> bool:
+    if content_type is None:
+        return False
+    return content_type.split(";", 1)[0].strip().lower() == "text/event-stream"
+
+
+async def handle_call(engine: Engine, request: ClientRequest, responder: Responder) -> None:
+    """Answer one client request. Every rule of the client API applies here."""
+    state = _State(
+        call_id=new_call_id(), started_at=utc_now(), request_id=_request_id(request.headers)
+    )
+    answer = _Answer(responder, state)
+    resolved = ROUTES.get(request.path)
+    if resolved is None:
+        await _refuse(answer, state, engine_error("route_not_found"))
+        return
+    route, method = resolved
+    state.route = route
+    if request.method != method:
+        await _refuse(answer, state, engine_error("method_not_allowed"))
+        return
+    credential = _bearer(request.headers)
+    if credential is None:
+        await _refuse(answer, state, engine_error("unauthenticated"))
+        return
+    failure: FailureReason | None = None
+    tenant: TenantContext | None = None
+    try:
+        tenant = await run_authenticate(engine.steps, credential, route)
+    except StepFailure as error:
+        failure = error.reason
+    if failure is not None:
+        await _refuse(answer, state, engine_error("step_failed"), step_failure=failure)
+        return
+    if tenant is None:
+        await _refuse(answer, state, engine_error("unauthenticated"))
+        return
+    await _watched(engine, request, answer, state, route, tenant)
+
+
+async def _refuse(
+    answer: _Answer,
+    state: _State,
+    error: EngineError,
+    *,
+    step_failure: FailureReason | None = None,
+) -> None:
+    """A refusal before a tenant is known: the answer and one log line, no event."""
+    status = error.status
+    assert status is not None
+    try:
+        with contextlib.suppress(ClientGoneError):
+            await answer.error(error)
+    finally:
+        log_refused(
+            call_id=state.call_id,
+            route=state.route,
+            status=status,
+            error_code=error.code,
+            started_at=state.started_at,
+            ended_at=utc_now(),
+            step_failure=step_failure,
+        )
+
+
+async def _watched(
+    engine: Engine,
+    request: ClientRequest,
+    answer: _Answer,
+    state: _State,
+    route: Route,
+    tenant: TenantContext,
+) -> None:
+    """Run the call of a known tenant, watched, and record it on every exit."""
+    work = asyncio.create_task(_caught(_serve(engine, request, answer, state, route, tenant)))
+    gone = asyncio.create_task(request.client_gone.wait())
+    try:
+        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if not work.done():
+            state.outcome = "client_disconnect"
+            work.cancel()
+        await asyncio.wait({work})
+        problem = None if work.cancelled() else work.result()
+        if isinstance(problem, ClientGoneError):
+            state.outcome = "client_disconnect"
+        elif problem is not None:
+            await _internal_error(answer, state, problem)
+    except asyncio.CancelledError:
+        state.outcome = "cancelled"
+        work.cancel()
+        await asyncio.wait({work})
+        raise
+    finally:
+        gone.cancel()
+        await _record(engine, state, tenant)
+
+
+def _class_name(problem: BaseException) -> str:
+    name = type(problem).__name__
+    return name if _IDENTIFIER.fullmatch(name) else "Exception"
+
+
+async def _caught(serving: Coroutine[None, None, None]) -> Exception | None:
+    """Run ``serving``; what it raised, an ``Exception`` and not a cancellation, or ``None``."""
+    try:
+        await serving
+    except Exception as problem:
+        return problem
+    return None
+
+
+async def _internal_error(answer: _Answer, state: _State, problem: BaseException) -> None:
+    """An error the engine did not expect: logged by its class's name only, answered 503.
+
+    The error table has no code for it; ``step_failed`` is the one whose type,
+    ``server_error``, says that the engine failed (see the spec's gaps).
+    """
+    log_internal_error(where="call", error_class=_class_name(problem), call_id=state.call_id)
+    if state.ended:
+        return
+    error = engine_error("step_failed")
+    state.error_code = error
+    state.outcome = "error"
+    try:
+        if not answer.started:
+            await answer.error(error)
+        else:
+            await answer.end(error.stream_event())
+    except ClientGoneError:
+        state.outcome = "client_disconnect"
+        state.error_code = None  # the client never got it
+    except Exception as again:  # the responder itself fails: nothing more can be sent
+        log_internal_error(where="call", error_class=_class_name(again), call_id=state.call_id)
+        if state.status is None:
+            state.status = error.status  # the answer the engine meant to give
+
+
+def _event(
+    state: _State, tenant: TenantContext, usage: UsageReading, outcome: Outcome
+) -> CallEvent:
+    code = None if state.error_code is None else state.error_code.code
+    if outcome in ("client_disconnect", "cancelled") and (
+        code == "upstream_stream_error" or state.status is None
+    ):
+        code = None  # an error the client was never answered with, or the stream's own
+    upstream = state.upstream
+    assert state.route is not None, "a tenant is known only once the route is"
+    return CallEvent(
+        call_id=state.call_id,
+        tenant=tenant.tenant,
+        route=state.route,
+        outcome=outcome,
+        started_at=state.started_at,
+        ended_at=utc_now(),
+        client_request_id=state.request_id,
+        model=None if upstream is None else state.model,
+        deployment=None
+        if upstream is None
+        else DeploymentRecord(
+            "openai", upstream.deployment.upstream_model, upstream.deployment.api_base
+        ),
+        stream=state.stream,
+        status=state.status,
+        error_code=code,
+        failed_step=state.failed_step if code == "step_failed" else None,
+        upstream_attempts=state.upstream_attempts,
+        upstream_status=state.upstream_status,
+        upstream_headers_at=state.upstream_headers_at,
+        usage=usage.usage,
+        usage_error=usage.usage_error,
+        raw_usage=usage.raw_usage,
+    )
+
+
+async def _record(engine: Engine, state: _State, tenant: TenantContext) -> None:
+    """Build the call's event, hand it to the sink and write the call's log line."""
+    outcome: Outcome = state.outcome or "error"
+    try:
+        event = _event(state, tenant, state.usage, outcome)
+    except EventError:
+        # A usage block the event cannot hold (too deep, say): the call is still recorded.
+        log_internal_error(where="call", error_class="EventError", call_id=state.call_id)
+        event = _event(state, tenant, NO_USAGE, outcome)
+    try:
+        await engine.sink.emit(event)
+    except Exception as error:
+        log_internal_error(where="sink", error_class=_class_name(error), call_id=state.call_id)
+    log_call(event, step_failure=state.step_failure if event.failed_step else None)
+
+
+async def _serve(
+    engine: Engine,
+    request: ClientRequest,
+    answer: _Answer,
+    state: _State,
+    route: Route,
+    tenant: TenantContext,
+) -> None:
+    """Everything after authentication: the body, the deployment, the provider."""
+    if route == "models":
+        await _models(engine, answer, state)
+        return
+    raw = await request.read_body(engine.max_body_bytes)
+    if raw is None:
+        await answer.error(engine_error("invalid_request"))
+        return
+    body = _parse_json(raw)
+    if not isinstance(body, dict):
+        await answer.error(engine_error("invalid_request"))
+        return
+    if any(name in body for name in REFUSED_FIELDS):
+        await answer.error(engine_error("credential_in_body"))
+        return
+    model = body.get("model")
+    stream = body.get("stream", False)
+    options = body.get("stream_options", {})
+    if not isinstance(model, str) or type(stream) is not bool or not isinstance(options, dict):
+        await answer.error(engine_error("invalid_request"))
+        return
+    state.stream = stream
+    upstream = engine.deployments.get(model)
+    if upstream is None:
+        await answer.error(engine_error("model_not_found"))
+        return
+    state.model = model
+    state.upstream = upstream
+    endpoint: Endpoint = "embeddings" if route == "embeddings" else "chat.completions"
+    try:
+        credential = await run_credentials(engine.steps, tenant, upstream.deployment)
+    except StepFailure as error:
+        state.failed_step = "credentials"
+        state.step_failure = error.reason
+        await answer.error(engine_error("step_failed"))
+        return
+    outgoing = build_request(
+        upstream.deployment,
+        endpoint,
+        body,
+        stream=stream,
+        credential=credential,
+        accept=_accept(request.headers),
+        timeout_seconds=upstream.timeout_seconds,
+    )
+    state.upstream_attempts = 1
+    failed: EngineError | None = None
+    response: UpstreamResponse | None = None
+    try:
+        response = await engine.pool.send(tenant.tenant, outgoing)
+    except UpstreamTimeoutError:
+        failed = engine_error("upstream_timeout")
+    except UpstreamUnreachableError:
+        failed = engine_error("upstream_unreachable")
+    if failed is not None:
+        await answer.error(failed)
+        return
+    assert response is not None
+    async with response:
+        state.upstream_status = response.status
+        state.upstream_headers_at = utc_now()
+        wants_usage = options.get("include_usage") is True
+        if not 200 <= response.status <= 299:
+            await _relay_error(answer, response)
+        elif stream and response.status == 200 and _is_event_stream(response.content_type):
+            await _relay_stream(engine, answer, state, endpoint, response, wants_usage)
+        else:
+            await _relay_body(answer, state, endpoint, response)
+
+
+async def _models(engine: Engine, answer: _Answer, state: _State) -> None:
+    listing = {
+        "object": "list",
+        "data": [
+            {"id": name, "object": "model", "created": 0, "owned_by": "openroi-llm"}
+            for name in engine.deployments
+        ],
+    }
+    body = json.dumps(listing, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    state.outcome = "ok"
+    await answer.plain(200, body, ("content-type", JSON_TYPE))
+
+
+async def _relay_body(
+    answer: _Answer, state: _State, endpoint: Endpoint, response: UpstreamResponse
+) -> None:
+    """A provider's 2xx answer, read whole, then relayed byte for byte."""
+    failed: EngineError | None = None
+    parts: list[bytes] = []
+    try:
+        async with contextlib.aclosing(response.body()) as chunks:
+            async for part in chunks:
+                parts.append(part)
+    except UpstreamBodyTimeoutError:
+        failed = engine_error("upstream_timeout")
+    except UpstreamBodyBrokenError:
+        failed = engine_error("upstream_unreachable")
+    if failed is not None:
+        await answer.error(failed)
+        return
+    body = b"".join(parts)
+    parsed = _parse_json(body)
+    usage = parsed.get("usage") if isinstance(parsed, dict) else None
+    state.usage = read_usage(usage, endpoint)
+    content_type = _provider_header(response.content_type)
+    extra = [] if content_type is None else [("content-type", content_type)]
+    state.outcome = "ok"
+    await answer.plain(response.status, body, *extra)
+
+
+async def _relay_error(answer: _Answer, response: UpstreamResponse) -> None:
+    """A provider's answer from 300 to 599: the engine's ``upstream_error``, never its body."""
+    parts: list[bytes] = []
+    size = 0
+    with contextlib.suppress(UpstreamError):
+        async with contextlib.aclosing(response.body()) as body:
+            async for part in body:
+                parts.append(part)
+                size += len(part)
+                if size >= ERROR_BODY_READ_BYTES:
+                    break
+    parsed = _parse_json(b"".join(parts)) if size < ERROR_BODY_READ_BYTES else None
+    provider = parsed.get("error") if isinstance(parsed, dict) else None
+    code = provider.get("code") if isinstance(provider, dict) else None
+    error_type = provider.get("type") if isinstance(provider, dict) else None
+    error = upstream_error(response.status, upstream_code=code, upstream_type=error_type)
+    extra: list[tuple[str, str]] = []
+    retry_after = _provider_header(response.retry_after)
+    if response.status in (429, 503) and retry_after is not None:
+        extra.append(("retry-after", retry_after))
+    await answer.error(error, *extra)
+
+
+async def _relay_stream(
+    engine: Engine,
+    answer: _Answer,
+    state: _State,
+    endpoint: Endpoint,
+    response: UpstreamResponse,
+    wants_usage: bool,
+) -> None:
+    """A provider's 200 ``text/event-stream``: each event relayed as it arrives."""
+    splitter = SseSplitter(engine.max_event_bytes)
+    usage = StreamUsage()
+    seen_done = False
+    content_type = _provider_header(response.content_type)
+    await answer.start(200, *([] if content_type is None else [("content-type", content_type)]))
+
+    async def relay(event: bytes) -> EventInfo:
+        nonlocal seen_done
+        info = classify(event)
+        usage.observe(info)
+        if info.kind == "provider_error" or (info.kind == "usage_only" and not wants_usage):
+            return info
+        if info.kind == "done":
+            seen_done = True
+        await answer.send(event)
+        return info
+
+    broken = False
+    provider_error: EventInfo | None = None
+    trailing = b""
+    try:
+        async with contextlib.aclosing(response.body()) as body:
+            async for part in body:
+                for event in splitter.feed(part):
+                    info = await relay(event)
+                    if info.kind == "provider_error":
+                        provider_error = info
+                        break
+                if provider_error is not None:
+                    break
+        if provider_error is None:
+            end = splitter.end()
+            for event in end.events:
+                info = await relay(event)
+                if info.kind == "provider_error":
+                    provider_error = info
+                    break
+            trailing = end.trailing if provider_error is None else b""
+    except (UpstreamBodyTimeoutError, UpstreamBodyBrokenError, SseEventTooLarge):
+        broken = True
+    finally:
+        state.usage = read_usage(usage.raw_usage, endpoint)
+    if provider_error is not None:
+        error = upstream_stream_error(
+            upstream_code=provider_error.error_code, upstream_type=provider_error.error_type
+        )
+    elif broken and not seen_done:
+        error = upstream_stream_error()
+    else:
+        error = None
+    if error is not None:
+        state.error_code = error
+        state.outcome = "upstream_stream_error"
+        await answer.end(error.stream_event())
+        return
+    if not seen_done:
+        state.error_code = upstream_stream_error()
+        state.outcome = "upstream_stream_error"
+    else:
+        state.outcome = "ok"
+    await answer.end(trailing)
