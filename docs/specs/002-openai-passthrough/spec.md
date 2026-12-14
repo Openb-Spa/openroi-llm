@@ -45,6 +45,7 @@ Every route needs a client credential, sent as `Authorization: Bearer <credentia
 **Request headers.** The engine reads `authorization` and `x-request-id`. It forwards no client header upstream except `accept`.
 
 **Response headers.** The engine sends `x-openroi-llm-call-id` with the call id on every answer. It echoes `x-request-id` when the client sent one of at most 128 visible ASCII characters. From the provider it relays only `content-type`, on an answer with a status from 200 to 299, and `retry-after` on a 429 or a 503. The `content-type` of an error is the engine's own. It never relays `set-cookie`.
+Beyond these, an answer carries only HTTP's own headers, set by the ASGI server: `content-length` or `transfer-encoding: chunked`, `connection` when the connection closes, and `date`, which RFC 9110 (section 6.6.1) asks of a server with a clock. The ASGI server's `server` header is off. A test reads the headers on the wire.
 
 ### Error table, version 1
 
@@ -294,6 +295,17 @@ openroi_llm:
 
 **Starting.** `python -m openroi_llm serve --config <file> [--host 127.0.0.1] [--port 4000]`. The server listens on `127.0.0.1` unless told otherwise. On a stop signal it stops accepting calls, lets the calls in flight end for up to 10 seconds, cancels the rest, and drains the sink.
 
+**How the engine starts and stops,** where the paragraph above leaves a choice:
+
+- **Before it listens,** the engine reads the configuration, sets up the log, loads the steps and opens the event file. A failure stops the start with one line on standard error, `openroi-llm: ` and the error's own message, which never holds a value, and exit code 2. Nothing listens, and no event file is created.
+- **`--host`** is an IP address, or `localhost` for `127.0.0.1`; **`--port`** is a whole number from 1 to 65535. Anything else is a usage error, exit code 2. The engine binds the socket itself: a port already taken is one line, `openroi-llm: cannot listen on <host> port <port>: <errno name>`, an `internal_error` log line with `where` `startup`, and exit code 1.
+- **The ASGI server** is `uvicorn`, HTTP/1.1 through `h11` only: no WebSocket, no lifespan protocol (the engine starts before it), no access log, no `server` header, no proxy headers, and no logging configuration of its own. `engine_started` is written once it listens.
+- **The path** is the request's raw path, before percent-decoding: `/v1/%6Dodels` is not a route. The query string is ignored and never sent upstream.
+- **The body** is read with `limits.max_body_bytes` enforced while it arrives: a `content-length` over the limit is refused before a byte is read, and a body sent in chunks is given up as soon as it passes the limit. An answer sent before a body was read whole, a 400 for its size or a 401, carries `connection: close`, so that the rest is not read either.
+- **A client that leaves** while its body is read, while the engine waits for the provider, or during a stream ends the call at once: the upstream request is closed and the outcome is `client_disconnect`.
+- **The stop signals** are SIGINT and SIGTERM, and on Windows Ctrl+C (SIGINT) and Ctrl+Break (SIGBREAK); Windows cannot send SIGTERM to a process, so a service manager stops the engine there with Ctrl+Break. The 10 seconds are `uvicorn`'s graceful shutdown timeout: it stops accepting, closes idle connections, and after 10 seconds cancels the calls still running, which are recorded `cancelled`. A second signal cancels them at once. Then the engine closes its HTTP clients, drains the sink and writes `engine_stopped` with the number of calls cancelled. The process exits 0.
+- **What the engine does not answer itself.** A request that is not valid HTTP/1.1 is answered by `uvicorn`: 400, `text/plain`, a fixed text that never repeats the request, and no call id; it leaves a `third_party` log line, no event. A call cancelled at the stop before its answer started is answered by `uvicorn` too, 500 `text/plain` without a call id, and its event says `cancelled` with `status` null.
+
 ### Logging, version 1
 
 The engine writes one line per call at INFO, and its own start, stop and error lines, with structured fields only: call id, tenant, route, client model, deployment, status, outcome, error code, failed step and durations. No log statement takes a body, a header value, a provider message or an exception's text. The loggers of the HTTP client and the ASGI server are kept at WARNING or above whatever level the configuration sets, and the ASGI server's access log is off. The canary test does not rely on that cap: it lowers every logger to DEBUG itself.
@@ -343,7 +355,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [x] The package installs from the repository root, and passes `ruff` and `mypy --strict`
 - [ ] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
 - [x] The engine's own tests replay every v1 recording: bodies equal as JSON, stream events byte for byte
-- [ ] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
+- [x] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
 - [ ] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
 - [x] A test with a synthetic stream in OpenAI's own shape, which the v1 corpus does not hold: a usage-only event with an empty `choices` list is dropped or relayed as the client asked
 - [x] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)

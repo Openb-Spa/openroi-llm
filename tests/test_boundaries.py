@@ -18,6 +18,8 @@
   or ``uvicorn``, so that ``core/`` may log; ``openroi_llm.sink`` imports nothing
   from ``config/``, the server layer or ``uvicorn``.
 - **One module reads YAML** (ADR-024): only ``config/_yaml.py`` imports ``yaml``.
+- **One module runs the ASGI server** (ADR-020): only the start command,
+  ``server/start.py``, imports ``uvicorn``; the ASGI application does not.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
 
@@ -53,6 +55,7 @@ FORBIDDEN_BY_LAYER = {
     "sink": ("openroi_llm.config", "openroi_llm.server", "uvicorn"),
 }
 YAML_MODULE = "openroi_llm.config._yaml"
+UVICORN_MODULE = "openroi_llm.server.start"
 
 _DYNAMIC_IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 
@@ -120,6 +123,8 @@ def _forbidden_for(module: str) -> tuple[str, ...]:
         forbidden += FORBIDDEN_IN_CORE
     if module != YAML_MODULE:
         forbidden += ("yaml",)
+    if module != UVICORN_MODULE and "uvicorn" not in forbidden:
+        forbidden += ("uvicorn",)
     return forbidden
 
 
@@ -182,7 +187,11 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         "openroi_llm/providers/openai.py": ["openroi_llm.server"],
         "openroi_llm/usage/lazy.py": ["openroi_llm.server.asgi"],
         "openroi_llm/config/load.py": ["yaml", "uvicorn.config"],
-        "openroi_llm/server/app.py": ["openroi_llm_conformance", "openroi_llm_conformance.x"],
+        "openroi_llm/server/app.py": [
+            "uvicorn",
+            "openroi_llm_conformance",
+            "openroi_llm_conformance.x",
+        ],
         "openroi_llm/core/steps.py": [
             "openroi_llm.config.model",
             "openroi_llm.config.model.Tenant",
@@ -213,7 +222,8 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         ("openroi_llm/core/types.py", "from . import errors\nfrom .errors import Error\n"),
         ("openroi_llm/core/types.py", "from openroi_llm.serverless import x\nimport uvicornish\n"),
         ("openroi_llm/usage/read.py", "from ..core import types\nimport httpx\n"),
-        ("openroi_llm/server/app.py", "import uvicorn\nfrom openroi_llm.core import call\n"),
+        ("openroi_llm/server/start.py", "import uvicorn\nfrom openroi_llm.core import call\n"),
+        ("openroi_llm/server/app.py", "from openroi_llm.core.call import handle_call\n"),
         ("openroi_llm/core/text.py", "name = 'openroi_llm.server'\n"),
         ("openroi_llm/config/load.py", "from openroi_llm.core.secret import Secret\n"),
         ("openroi_llm/config/_yaml.py", "import yaml\n"),

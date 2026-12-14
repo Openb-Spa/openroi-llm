@@ -204,7 +204,7 @@ class _Answer:
         await self._responder.send(data, more=False)
 
     async def plain(self, status: int, body: bytes, *extra: tuple[str, str]) -> None:
-        await self.start(status, *extra)
+        await self.start(status, *extra, ("content-length", str(len(body))))
         await self.end(body)
 
     async def error(self, error: EngineError, *extra: tuple[str, str]) -> None:
@@ -337,7 +337,7 @@ async def _watched(
     gone = asyncio.create_task(request.client_gone.wait())
     try:
         await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
-        if not work.done():
+        if not work.done() and not state.ended:
             state.outcome = "client_disconnect"
             work.cancel()
         await asyncio.wait({work})
