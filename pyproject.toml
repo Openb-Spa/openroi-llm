@@ -13,6 +13,7 @@ license = "Apache-2.0"  # ADR-017
 dependencies = [
     "httpx",   # ADR-019: the HTTP client towards providers; no extras (no http2, brotli, socks)
     "pyyaml",  # ADR-021: the configuration, read with PyYAML's safe loader
+    "uvicorn", # ADR-020: the ASGI server; no extras (not "standard"), and no framework
 ]
 
 [dependency-groups]
