@@ -365,7 +365,7 @@ def test_a_body_that_stops_arriving_is_answered_504() -> None:
     assert server.disconnected.is_set()
 
 
-def test_a_body_that_breaks_is_answered_502_unreachable() -> None:
+def test_a_body_that_breaks_after_the_headers_is_an_invalid_response() -> None:
     async def handler(_received: Received, writer: Writer) -> None:
         writer.write(response_bytes(200, b'{"id": "x"}')[:-4])
         await writer.drain()
@@ -373,8 +373,8 @@ def test_a_body_that_breaks_is_answered_502_unreachable() -> None:
 
     answer, event, _ = run(handler, chat("m"))
     assert answer.status == 502
-    assert answer.json()["error"]["code"] == "upstream_unreachable"
-    assert (event.error_code, event.upstream_status) == ("upstream_unreachable", 200)
+    assert answer.json()["error"]["code"] == "upstream_invalid_response"
+    assert (event.error_code, event.upstream_status) == ("upstream_invalid_response", 200)
 
 
 # Before the headers.
@@ -421,15 +421,47 @@ def test_a_connection_dropped_before_the_answer_is_502_unreachable() -> None:
     assert event.error_code == "upstream_unreachable"
 
 
-def test_a_compressed_answer_is_refused_unread() -> None:
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_compressed_answer_is_refused_unread(stream: bool) -> None:
     body = gzip.compress(b'{"secret":"' + CANARY.encode() + b'"}')
     answer, event, _ = run(
         plain(200, body, [("content-type", "application/json"), ("content-encoding", "gzip")]),
-        chat("m"),
+        chat("m", stream=stream),
     )
     assert answer.status == 502
-    assert answer.json()["error"]["code"] == "upstream_unreachable"
-    assert event.error_code == "upstream_unreachable"
+    assert answer.json()["error"] == {
+        "message": "The provider's answer could not be used.",
+        "type": "upstream_error",
+        "code": "upstream_invalid_response",
+        "retryable": True,
+    }
+    assert (event.error_code, event.upstream_status) == ("upstream_invalid_response", 200)
+    assert event.upstream_headers_at is not None
+
+
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_a_compressed_error_is_still_the_provider_error(status: int) -> None:
+    body = gzip.compress(_ERROR)
+    answer, event, _ = run(
+        plain(status, body, [("content-encoding", "br"), ("retry-after", "3")]), chat("m")
+    )
+    assert answer.status == status
+    assert answer.json()["error"] == {
+        "message": f"The provider answered with status {status}.",
+        "type": "upstream_error",
+        "code": "upstream_error",
+        "retryable": status != 404,
+    }
+    assert answer.header("retry-after") is None, "headers of an answer not read are not relayed"
+    assert (event.error_code, event.upstream_status) == ("upstream_error", status)
+
+
+@pytest.mark.parametrize("status", [600, 799, 999])
+def test_a_status_outside_http_is_an_invalid_response(status: int) -> None:
+    answer, event, _ = run(plain(status, b"{}"), chat("m"))
+    assert answer.status == 502
+    assert answer.json()["error"]["code"] == "upstream_invalid_response"
+    assert (event.error_code, event.upstream_status) == ("upstream_invalid_response", None)
 
 
 # What goes upstream.

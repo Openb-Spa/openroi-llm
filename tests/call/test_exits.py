@@ -233,7 +233,7 @@ class _BrokenPool(ClientPool):
         raise RuntimeError(CANARY)
 
 
-def test_an_internal_error_still_gives_an_event_and_a_503_without_its_text(
+def test_an_internal_error_still_gives_an_event_and_a_500_without_its_text(
     tmp_path: Path,
 ) -> None:
     running = engine(
@@ -241,14 +241,19 @@ def test_an_internal_error_still_gives_an_event_and_a_503_without_its_text(
     )
     with captured_logs(tmp_path) as logs:
         answer = asyncio.run(call(running, request("/v1/chat/completions", chat("m"))))
-    assert answer.status == 503
-    assert answer.json()["error"]["code"] == "step_failed"
+    assert answer.status == 500
+    assert answer.json()["error"] == {
+        "message": "The engine failed.",
+        "type": "server_error",
+        "code": "internal_error",
+        "retryable": False,
+    }
     assert CANARY not in answer.body.decode()
     event = _one(running)
     assert (event.outcome, event.status, event.error_code, event.failed_step) == (
         "error",
-        503,
-        "step_failed",
+        500,
+        "internal_error",
         None,
     )
     (line,) = logs.events("internal_error")
@@ -284,9 +289,9 @@ def test_an_internal_error_mid_stream_ends_the_stream_with_an_error_event(
     with captured_logs(tmp_path) as logs:
         recorder, running = asyncio.run(scenario())
     assert recorder.answer.ended
-    assert json.loads(recorder.answer.parts[-1][6:])["error"]["code"] == "step_failed"
+    assert json.loads(recorder.answer.parts[-1][6:])["error"]["code"] == "internal_error"
     event = _one(running)
-    assert (event.outcome, event.status, event.error_code) == ("error", 200, "step_failed")
+    assert (event.outcome, event.status, event.error_code) == ("error", 200, "internal_error")
     assert CANARY not in logs.text()
 
 
@@ -305,7 +310,7 @@ def test_a_responder_that_fails_twice_is_logged_and_the_call_still_recorded(
         "RuntimeError",
     ]
     event = _one(running)
-    assert (event.outcome, event.status, event.error_code) == ("error", 503, "step_failed")
+    assert (event.outcome, event.status, event.error_code) == ("error", 500, "internal_error")
     assert len(logs.events("call")) == 1
 
 
@@ -493,7 +498,7 @@ def test_a_responder_that_fails_twice_mid_stream(tmp_path: Path) -> None:
     with captured_logs(tmp_path) as logs:
         running = _stream_scenario(_Scripted(plan))
     event = _one(running)
-    assert (event.outcome, event.status, event.error_code) == ("error", 200, "step_failed")
+    assert (event.outcome, event.status, event.error_code) == ("error", 200, "internal_error")
     assert len(logs.events("internal_error")) == 2
 
 
