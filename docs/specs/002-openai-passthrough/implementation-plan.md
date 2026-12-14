@@ -83,13 +83,13 @@ The next free ADR number is 017.
 
 ### 8. The call (`core/call.py`)
 
-- Files: `src/openroi_llm/core/call.py` (the one async call function: order of checks, refused fields, non-streaming and streaming paths, the three stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `tests/call/`.
+- Files: `src/openroi_llm/core/call.py` (the one async call function: route and method, call id and `x-request-id` headers, `/v1/models`, order of checks, refused fields, non-streaming and streaming paths, the three stream exceptions, end of a stream, timeouts on every wait, client disconnect, cancellation, one `finally` that emits the event), `src/openroi_llm/usage/sse.py` (events read as the server-sent events format reads them: several `data` lines, `event`, `id` and `retry` fields; `event: error`), `tests/call/` (against the suite's fake provider and a local stub), `tests/usage/test_sse.py`, `tests/providers/server.py` (the stub reports a closed connection).
 - Test: driven without a server, against the suite's fake provider replaying every v1 recording: bodies equal as JSON, stream events byte for byte; each code of the error table; each outcome; a stream without `[DONE]`; a stream with a provider's error event, which the engine's own replaces; a client model that is not configured is recorded as null; no event before authentication; the provider's message reaches neither the client nor the event.
 - Risks covered: R5, R6, R7.
 
 ### 9. ASGI server and start command (`server/`)
 
-- Files: `src/openroi_llm/server/` (ASGI application, the three routes, call id and `x-request-id` headers, disconnect detection, `/v1/models`), `src/openroi_llm/__main__.py` (`serve`, `uvicorn` with its access log off, stop on signal with a 10-second grace and a drained sink), `tests/server/`.
+- Files: `src/openroi_llm/server/` (ASGI application: hands each request to the call function of step 8, which answers the routes, the headers and `/v1/models`; moves the bytes and detects a client that left), `src/openroi_llm/__main__.py` (`serve`, `uvicorn` with its access log off, stop on signal with a 10-second grace and a drained sink), `tests/server/`.
 - Test: 404 and 405 answers; the first event of a slow stream reaches the client before the provider's last one; a client that leaves mid-stream gives `client_disconnect`; a stop signal ends calls in flight and drains the sink.
 - Risk covered: R6.
 

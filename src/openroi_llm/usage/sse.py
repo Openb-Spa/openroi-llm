@@ -11,20 +11,24 @@ incomplete event, and no event may be larger than ``max_event_bytes``
 (1 MiB by default), terminator included: a larger one raises
 ``SseEventTooLarge``, which the caller treats as a stream that broke.
 
-**Classifying.** ``classify`` reads one event without changing it. Apart from
-comment lines, an event is read only when it has exactly one ``data`` field and
-no other field. Its value is then:
+**Classifying.** ``classify`` reads one event without changing it, as the
+server-sent events format reads it: comment lines and the ``id`` and ``retry``
+fields are left aside, the values of its ``data`` lines are joined with
+``\\n``, and its ``event`` field gives its name. Bytes that are not UTF-8 are
+read as replacement characters, and a byte order mark at its start is left
+aside. The event is then:
 
-- ``[DONE]``: the end of the stream (``done``);
+- named ``error``: a provider's error event (``provider_error``, exception 3),
+  whatever its data. When the data is a JSON object whose ``error`` is an
+  object, that error's ``code`` and ``type`` are taken;
+- data ``[DONE]``: the end of the stream (``done``);
 - a JSON object with an empty ``choices`` list and a ``usage`` object: a
   usage-only event (``usage_only``, exception 1 of the pass-through);
 - a JSON object with an ``error`` member and no ``choices``: a provider's error
-  event (``provider_error``, exception 3). Only the error's ``code`` and
-  ``type`` are taken, as raw values for the error table to filter; its message
-  is never read out;
-- anything else: ``other``. So is an event with several ``data`` lines, an
-  ``event`` or ``id`` field, a byte order mark, bytes that are not UTF-8, or
-  data that is not JSON.
+  event (``provider_error``). Only the error's ``code`` and ``type`` are taken,
+  as raw values for the error table to filter; its message is never read out;
+- anything else: ``other``, an event without data or whose data is not JSON
+  included.
 
 The ``usage`` of any JSON object event is read when it is an object, so that
 the last usage block of a stream can be kept.
@@ -157,46 +161,56 @@ def _reject_constant(_name: str) -> NoReturn:
     raise ValueError("NaN and Infinity are not JSON")
 
 
-def _data_value(event: bytes) -> str | None:
-    """The value of the one ``data`` field of ``event``, or ``None``."""
-    try:
-        text = event.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    value: str | None = None
+def _fields(event: bytes) -> tuple[str | None, str | None]:
+    """The data of ``event``, its ``data`` lines joined, or ``None``; and its ``event`` name."""
+    text = event.decode("utf-8", errors="replace").removeprefix("\ufeff")
+    data: list[str] = []
+    name: str | None = None
     for line in _LINE_SPLIT.split(text):
         if not line or line.startswith(":"):
             continue  # the blank line that ends the event, or a comment
-        name, colon, rest = line.partition(":")
-        if name != "data" or not colon or value is not None:
-            return None  # another field, a field without a value, or a second data line
-        value = rest.removeprefix(" ")
-    return value
+        field, colon, rest = line.partition(":")
+        value = rest.removeprefix(" ") if colon else ""
+        if field == "data":
+            data.append(value)
+        elif field == "event":
+            name = value
+        # ``id``, ``retry`` and unknown fields say nothing about what the event is.
+    return ("\n".join(data) if data else None), name
+
+
+def _json_object(value: str | None) -> dict[str, object] | None:
+    if value is None:
+        return None
+    try:
+        data = json.loads(value, parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _provider_error(data: dict[str, object] | None, usage: dict[str, object] | None) -> EventInfo:
+    error = None if data is None else data.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    error_type = error.get("type") if isinstance(error, dict) else None
+    return EventInfo("provider_error", usage=usage, error_code=code, error_type=error_type)
 
 
 def classify(event: bytes) -> EventInfo:
     """What kind of event ``event`` is, and the usage it carries. Never raises."""
-    value = _data_value(event)
-    if value is None:
-        return _OTHER
+    value, name = _fields(event)
+    data = _json_object(value)
+    usage = None if data is None else data.get("usage")
+    found_usage = usage if isinstance(usage, dict) else None
+    if name == "error":
+        return _provider_error(data, found_usage)
     if value == "[DONE]":
         return _DONE
-    try:
-        data = json.loads(value, parse_constant=_reject_constant)
-    except (ValueError, RecursionError):
+    if data is None:
         return _OTHER
-    if not isinstance(data, dict):
-        return _OTHER
-    usage = data.get("usage")
-    found_usage = usage if isinstance(usage, dict) else None
     choices = data.get("choices", None)
     if "choices" in data and choices == [] and found_usage is not None:
         return EventInfo("usage_only", usage=found_usage)
     if "error" in data and "choices" not in data:
-        error = data["error"]
-        code = error.get("code") if isinstance(error, dict) else None
-        error_type = error.get("type") if isinstance(error, dict) else None
-        return EventInfo(
-            "provider_error", usage=found_usage, error_code=code, error_type=error_type
-        )
+        return _provider_error(data, found_usage)
     return EventInfo("other", usage=found_usage)

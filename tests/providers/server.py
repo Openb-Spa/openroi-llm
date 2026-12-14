@@ -64,6 +64,8 @@ class LocalServer:
         self.received: list[Received] = []
         self.connections = 0
         self.arrived = asyncio.Event()
+        self.disconnected = asyncio.Event()
+        """Set when a client closes a connection, or the server drops one."""
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
         self._writers: set[asyncio.StreamWriter] = set()
@@ -126,3 +128,4 @@ class LocalServer:
             self._tasks.discard(task)
             self._writers.discard(writer)
             writer.close()
+            self.disconnected.set()

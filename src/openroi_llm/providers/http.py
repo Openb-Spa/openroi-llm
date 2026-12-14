@@ -20,7 +20,7 @@ quote a URL.
 
 import asyncio
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
 from http.cookiejar import Cookie, CookieJar
 from types import TracebackType
@@ -144,7 +144,7 @@ class UpstreamResponse:
     def closed(self) -> bool:
         return self._response.is_closed
 
-    async def body(self) -> AsyncIterator[bytes]:
+    async def body(self) -> AsyncGenerator[bytes]:
         problem: UpstreamError | None = None
         try:
             async for chunk in self._response.aiter_raw():
