@@ -55,10 +55,23 @@ class UpstreamUnreachableError(UpstreamError):
     """The exchange failed before any usable answer (``upstream_unreachable``).
 
     Reasons: ``connect_failed``, ``tls_failed``, ``proxy_failed``, ``read_failed``,
-    ``write_failed``, ``protocol_error``, ``content_encoding``.
+    ``write_failed``, ``protocol_error``.
     """
 
     kind = "provider unreachable"
+
+
+class UpstreamInvalidResponseError(UpstreamError):
+    """The provider answered, but with an answer the engine cannot relay.
+
+    Reason: ``content_encoding``. ``status`` is the status the provider sent.
+    """
+
+    kind = "provider's answer unusable"
+
+    def __init__(self, reason: str, status: int) -> None:
+        super().__init__(reason)
+        self.status = status
 
 
 class UpstreamBodyTimeoutError(UpstreamError):
@@ -278,7 +291,7 @@ class ClientPool:
         encoding = response.headers.get("content-encoding", "identity").strip().lower()
         if encoding not in ("", "identity"):
             await response.aclose()
-            raise UpstreamUnreachableError("content_encoding")
+            raise UpstreamInvalidResponseError("content_encoding", response.status_code)
         return UpstreamResponse(response)
 
     async def aclose(self) -> None:
@@ -297,6 +310,7 @@ __all__ = [
     "UpstreamBodyBrokenError",
     "UpstreamBodyTimeoutError",
     "UpstreamError",
+    "UpstreamInvalidResponseError",
     "UpstreamRequest",
     "UpstreamResponse",
     "UpstreamTimeoutError",

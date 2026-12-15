@@ -209,6 +209,6 @@ def chat(model: str, *, stream: bool = False, **extra: object) -> dict[str, obje
 
 def assert_engine_headers(answer: Answer, *extra: str) -> None:
     """The answer carries the call id, and from the provider nothing but ``extra``."""
-    allowed = {CALL_ID_HEADER, "x-request-id", *extra}
+    allowed = {CALL_ID_HEADER, "x-request-id", "content-length", *extra}
     assert answer.header(CALL_ID_HEADER) is not None
     assert set(answer.header_names) <= allowed, answer.header_names

@@ -57,6 +57,7 @@ from openroi_llm.providers.http import (
     UpstreamBodyBrokenError,
     UpstreamBodyTimeoutError,
     UpstreamError,
+    UpstreamInvalidResponseError,
     UpstreamResponse,
     UpstreamTimeoutError,
     UpstreamUnreachableError,
@@ -203,7 +204,7 @@ class _Answer:
         await self._responder.send(data, more=False)
 
     async def plain(self, status: int, body: bytes, *extra: tuple[str, str]) -> None:
-        await self.start(status, *extra)
+        await self.start(status, *extra, ("content-length", str(len(body))))
         await self.end(body)
 
     async def error(self, error: EngineError, *extra: tuple[str, str]) -> None:
@@ -336,7 +337,7 @@ async def _watched(
     gone = asyncio.create_task(request.client_gone.wait())
     try:
         await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
-        if not work.done():
+        if not work.done() and not state.ended:
             state.outcome = "client_disconnect"
             work.cancel()
         await asyncio.wait({work})
@@ -370,15 +371,11 @@ async def _caught(serving: Coroutine[None, None, None]) -> Exception | None:
 
 
 async def _internal_error(answer: _Answer, state: _State, problem: BaseException) -> None:
-    """An error the engine did not expect: logged by its class's name only, answered 503.
-
-    The error table has no code for it; ``step_failed`` is the one whose type,
-    ``server_error``, says that the engine failed (see the spec's gaps).
-    """
+    """An error the engine did not expect: logged by its class's name only, answered 500."""
     log_internal_error(where="call", error_class=_class_name(problem), call_id=state.call_id)
     if state.ended:
         return
-    error = engine_error("step_failed")
+    error = engine_error("internal_error")
     state.error_code = error
     state.outcome = "error"
     try:
@@ -510,11 +507,16 @@ async def _serve(
         failed = engine_error("upstream_timeout")
     except UpstreamUnreachableError:
         failed = engine_error("upstream_unreachable")
+    except UpstreamInvalidResponseError as error:
+        failed = _answered_unusable(state, error.status)
     if failed is not None:
         await answer.error(failed)
         return
     assert response is not None
     async with response:
+        if not 200 <= response.status <= 599:
+            await answer.error(_answered_unusable(state, response.status))
+            return
         state.upstream_status = response.status
         state.upstream_headers_at = utc_now()
         wants_usage = options.get("include_usage") is True
@@ -524,6 +526,21 @@ async def _serve(
             await _relay_stream(engine, answer, state, endpoint, response, wants_usage)
         else:
             await _relay_body(answer, state, endpoint, response)
+
+
+def _answered_unusable(state: _State, status: int) -> EngineError:
+    """The provider answered with ``status``, in a way the engine cannot relay.
+
+    A status from 300 to 599 is still the provider's error (``upstream_error``,
+    without its ``code`` and ``type``, which were not read); any other is
+    ``upstream_invalid_response``.
+    """
+    state.upstream_headers_at = utc_now()
+    if 100 <= status <= 599:
+        state.upstream_status = status
+    if 300 <= status <= 599:
+        return upstream_error(status)
+    return engine_error("upstream_invalid_response")
 
 
 async def _models(engine: Engine, answer: _Answer, state: _State) -> None:
@@ -552,7 +569,7 @@ async def _relay_body(
     except UpstreamBodyTimeoutError:
         failed = engine_error("upstream_timeout")
     except UpstreamBodyBrokenError:
-        failed = engine_error("upstream_unreachable")
+        failed = engine_error("upstream_invalid_response")
     if failed is not None:
         await answer.error(failed)
         return

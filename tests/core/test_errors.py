@@ -27,8 +27,10 @@ FIXED: tuple[tuple[FixedCode, int | None, bool, str], ...] = (
     ("invalid_request", 400, False, "invalid_request_error"),
     ("credential_in_body", 400, False, "invalid_request_error"),
     ("step_failed", 503, True, "server_error"),
+    ("internal_error", 500, False, "server_error"),
     ("upstream_timeout", 504, True, "upstream_error"),
     ("upstream_unreachable", 502, True, "upstream_error"),
+    ("upstream_invalid_response", 502, True, "upstream_error"),
     ("upstream_stream_error", None, True, "upstream_error"),
 )
 

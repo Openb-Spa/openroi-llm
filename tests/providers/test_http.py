@@ -26,6 +26,7 @@ from openroi_llm.providers.http import (
     UpstreamBodyBrokenError,
     UpstreamBodyTimeoutError,
     UpstreamError,
+    UpstreamInvalidResponseError,
     UpstreamRequest,
     UpstreamResponse,
     UpstreamTimeoutError,
@@ -409,9 +410,9 @@ def test_a_compressed_answer_is_refused() -> None:
     async def main() -> None:
         async with LocalServer(gzip) as server:
             pool = ClientPool(max_connections=1)
-            with pytest.raises(UpstreamUnreachableError) as caught:
+            with pytest.raises(UpstreamInvalidResponseError) as caught:
                 await pool.send("tenant-a", request_to(server.url))
-            assert caught.value.reason == "content_encoding"
+            assert (caught.value.reason, caught.value.status) == ("content_encoding", 200)
             async with await pool.send("tenant-a", request_to(server.url, timeout=2)) as again:
                 assert again.status == 200
                 await read_all(again)

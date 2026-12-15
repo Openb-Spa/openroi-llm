@@ -26,9 +26,11 @@ ErrorCode = Literal[
     "invalid_request",
     "credential_in_body",
     "step_failed",
+    "internal_error",
     "upstream_error",
     "upstream_timeout",
     "upstream_unreachable",
+    "upstream_invalid_response",
     "upstream_stream_error",
 ]
 ErrorType = Literal[
@@ -46,8 +48,10 @@ FixedCode = Literal[
     "invalid_request",
     "credential_in_body",
     "step_failed",
+    "internal_error",
     "upstream_timeout",
     "upstream_unreachable",
+    "upstream_invalid_response",
     "upstream_stream_error",
 ]
 """Every code but ``upstream_error``, whose status comes from the provider."""
@@ -94,6 +98,7 @@ ERROR_TABLE: Final[Mapping[ErrorCode, ErrorEntry]] = MappingProxyType(
             "come from the configuration only.",
         ),
         "step_failed": ErrorEntry(503, "server_error", True, "A step of the engine failed."),
+        "internal_error": ErrorEntry(500, "server_error", False, "The engine failed."),
         "upstream_error": ErrorEntry(
             None, "upstream_error", False, "The provider answered with status {status}."
         ),
@@ -102,6 +107,9 @@ ERROR_TABLE: Final[Mapping[ErrorCode, ErrorEntry]] = MappingProxyType(
         ),
         "upstream_unreachable": ErrorEntry(
             502, "upstream_error", True, "The provider could not be reached."
+        ),
+        "upstream_invalid_response": ErrorEntry(
+            502, "upstream_error", True, "The provider's answer could not be used."
         ),
         "upstream_stream_error": ErrorEntry(
             None, "upstream_error", True, "The provider's stream failed."

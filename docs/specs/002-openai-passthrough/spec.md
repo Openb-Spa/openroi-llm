@@ -45,6 +45,7 @@ Every route needs a client credential, sent as `Authorization: Bearer <credentia
 **Request headers.** The engine reads `authorization` and `x-request-id`. It forwards no client header upstream except `accept`.
 
 **Response headers.** The engine sends `x-openroi-llm-call-id` with the call id on every answer. It echoes `x-request-id` when the client sent one of at most 128 visible ASCII characters. From the provider it relays only `content-type`, on an answer with a status from 200 to 299, and `retry-after` on a 429 or a 503. The `content-type` of an error is the engine's own. It never relays `set-cookie`.
+Beyond these, an answer carries only HTTP's own headers, set by the ASGI server: `content-length` or `transfer-encoding: chunked`, `connection` when the connection closes, and `date`, which RFC 9110 (section 6.6.1) asks of a server with a clock. The ASGI server's `server` header is off. A test reads the headers on the wire.
 
 ### Error table, version 1
 
@@ -56,7 +57,7 @@ Every error the engine answers has the body:
 
 `code` is one of the words below; `type` is a string; `message` never holds a credential, a configuration value or a header value. An error from the provider also carries `upstream_code` and `upstream_type` when the provider's error has a `code` or a `type` that is a whole number or a short word: at most 64 letters, digits, `_`, `.` or `-`. A whole number is a JSON integer, not a boolean or a number with a fraction, of at most 9 digits with an optional minus sign. Each of the two is in the `error` object only when the provider's value is kept; any other value is dropped, not shown.
 
-`type` is one of five words: `authentication_error` for `unauthenticated`; `not_found_error` for `route_not_found` and `model_not_found`; `invalid_request_error` for `method_not_allowed`, `invalid_request` and `credential_in_body`; `server_error` for `step_failed`; `upstream_error` for the four codes that start with `upstream_`. `message` is the engine's fixed text for the code, and for `upstream_error` it names the provider's status; the text is not part of the contract, and a client reads `code`.
+`type` is one of five words: `authentication_error` for `unauthenticated`; `not_found_error` for `route_not_found` and `model_not_found`; `invalid_request_error` for `method_not_allowed`, `invalid_request` and `credential_in_body`; `server_error` for `step_failed` and `internal_error`; `upstream_error` for the five codes that start with `upstream_`. `message` is the engine's fixed text for the code, and for `upstream_error` it names the provider's status; the text is not part of the contract, and a client reads `code`.
 
 | Code | Status | When | Retryable |
 |---|---|---|---|
@@ -67,10 +68,14 @@ Every error the engine answers has the body:
 | `invalid_request` | 400 | Body not JSON, not an object, too large, `model` missing or not a string, `stream_options` not an object | No |
 | `credential_in_body` | 400 | A refused field in the body | No |
 | `step_failed` | 503 | A step raised, broke its contract or ran over its budget (fail closed) | Yes |
+| `internal_error` | 500 | A defect of the engine itself: an error it did not expect. Logged with the error's class name only | No |
 | `upstream_error` | The provider's own; 502 for a status from 300 to 399 | The provider answered with a status from 300 to 599. `message` is a fixed text of the engine that names the status, and `type` is `upstream_error` | For 408, 429 and 500 to 599, and for the 502 |
 | `upstream_timeout` | 504 | No status and headers from the provider within the deployment's timeout | Yes |
 | `upstream_unreachable` | 502 | The connection failed before any answer: refused, reset, name or TLS error | Yes |
+| `upstream_invalid_response` | 502 | The provider answered, but not in a way the engine can relay: a status outside 100 to 599, an answer compressed although the engine asked for none, or a body that is not streamed and breaks after the headers. An answer with a status from 300 to 599 is `upstream_error` even then | Yes |
 | `upstream_stream_error` | none: an error event | The provider's stream broke, went silent for longer than the timeout, or carried an error event of the provider, after the client's 200 was sent | Yes |
+
+`internal_error` and `upstream_invalid_response` were added on 2026-12-12, approved by the General Manager. Adding a code is a compatible change: the table stays version 1.
 
 A provider status from 400 to 599 passes through unchanged. The provider's own message is never passed on, to the client or anywhere else: a provider's error message can quote the prompt (Constitution §1.8). The client learns the status, `upstream_code` and `upstream_type`.
 
@@ -114,7 +119,7 @@ Any other answer with a status from 200 to 299 is relayed as a plain response.
 - TLS is verified, the host name included, against the certificates of `certifi`, as `httpx` does by default. A private certificate authority cannot be added in this spec.
 - `timeout` is one deadline for everything before the provider's status and headers: the wait for a free connection of the tenant's pool, the connection, TLS, sending the body and the wait for the answer. A call that cannot get a connection within it ends with `upstream_timeout` rather than waiting longer. `httpx`'s own connect, write, read and pool timeouts are set to the same number. After the headers, each read of the body is bounded by it.
 - The call is handed the status, the provider's `content-type` and `retry-after`, no other header, and the body as the raw bytes received, each part as it arrives. The connection is given back, or dropped if the body was not read to its end, when the body ends, fails, is closed early or its reader is cancelled.
-- An answer with a `content-encoding` other than `identity`, sent although the engine asked for none, is closed unread and handled as `upstream_unreachable`: the engine cannot relay what it cannot promise is the provider's text.
+- An answer with a `content-encoding` other than `identity`, sent although the engine asked for none, is closed unread: the engine cannot relay what it cannot promise is the provider's text. With a status from 300 to 599 it is that status's `upstream_error`, without `upstream_code`, `upstream_type` or `retry-after`, which were not read; with any other status it is `upstream_invalid_response`.
 - A failure before the headers is `upstream_timeout`, or `upstream_unreachable` for a connection refused, reset, a name or TLS error, a proxy failure or a broken answer. After the headers, the body either stops arriving for longer than `timeout` or breaks (a reset, a connection closed before the announced length, a framing error); the call maps each as the contract says. A failure carries a fixed reason word, never the text of an `httpx` error, which can quote a URL. The adapter logs nothing.
 - `providers/` takes the core's objects: it imports nothing from `config/`, the logging module or the sink.
 
@@ -126,9 +131,10 @@ Any other answer with a status from 200 to 299 is relayed as a plain response.
 - `/v1/models` reads no body and lists the client models in the order of the configuration, with an event of route `models`.
 - After authentication the call runs as a task of its own, watched against the client's departure. Leaving cancels it at once, which closes the upstream connection, at any point: during the body's read, before the provider's headers, during a body that is not streamed, mid-stream. A cancellation from outside (the engine stopping) is recorded as `cancelled` and goes on: it is never swallowed. One `finally` hands the event to the sink and writes the call's log line, however the call ends; a sink that fails leaves an `internal_error` line (`where: sink`) and the call's line is still written.
 - A provider's error body is read up to 64 KiB for its `code` and `type`; a longer one, or one that fails while read, gives `upstream_error` without them.
-- A body that is not streamed and breaks after the headers (a reset, a connection closed before the announced length) is answered 502 `upstream_unreachable`, as a broken answer before the headers is. A stream that breaks after `[DONE]` has ended: nothing is added, and the call is `ok`.
+- A body that is not streamed and breaks after the headers (a reset, a connection closed before the announced length) is answered 502 `upstream_invalid_response`: the provider did answer. A failure before the headers stays `upstream_unreachable`, a broken answer head included, since `httpx` does not tell it apart from a connection closed before any answer. A stream that breaks after `[DONE]` has ended: nothing is added, and the call is `ok`.
+- A status outside 100 to 599 is answered 502 `upstream_invalid_response`, and the event's `upstream_status` is null, since it holds an HTTP status.
 - A stream on 200 `text/event-stream` (the media type in any case, with or without parameters) is relayed with the provider's `content-type`. Any other answer from 200 to 299, a 200 without a `content-type` included, is relayed as a plain response.
-- An error the engine did not expect is logged as `internal_error` (`where: call`) with its class's name only, and answered 503 `step_failed` (the error table has no code of its own for it), or with that error's event when the stream has started; the call's event records it. When even that answer cannot be sent, the event records the status the engine meant to give.
+- An error the engine did not expect is logged as `internal_error` (`where: call`) with its class's name only, and answered 500 `internal_error`, or with that error's event when the stream has started; the call's event records it. When even that answer cannot be sent, the event records the status the engine meant to give.
 - The event's `error_code` is the error the client was answered with. When the client leaves or the engine stops before an error reached it, the event has no `error_code`; a stream's own `upstream_stream_error` is not kept on `client_disconnect` or `cancelled` either. `status` is set once the responder has taken the start of the answer, so a client that left before it has `status` null.
 
 ### Steps, version 1
@@ -289,6 +295,17 @@ openroi_llm:
 
 **Starting.** `python -m openroi_llm serve --config <file> [--host 127.0.0.1] [--port 4000]`. The server listens on `127.0.0.1` unless told otherwise. On a stop signal it stops accepting calls, lets the calls in flight end for up to 10 seconds, cancels the rest, and drains the sink.
 
+**How the engine starts and stops,** where the paragraph above leaves a choice:
+
+- **Before it listens,** the engine reads the configuration, sets up the log, loads the steps and opens the event file. A failure stops the start with one line on standard error, `openroi-llm: ` and the error's own message, which never holds a value, and exit code 2. Nothing listens, and no event file is created.
+- **`--host`** is an IP address, or `localhost` for `127.0.0.1`; **`--port`** is a whole number from 1 to 65535. Anything else is a usage error, exit code 2. The engine binds the socket itself: a port already taken is one line, `openroi-llm: cannot listen on <host> port <port>: <errno name>`, an `internal_error` log line with `where` `startup`, and exit code 1.
+- **The ASGI server** is `uvicorn`, HTTP/1.1 through `h11` only: no WebSocket, no lifespan protocol (the engine starts before it), no access log, no `server` header, no proxy headers, and no logging configuration of its own. `engine_started` is written once it listens.
+- **The path** is the request's raw path, before percent-decoding: `/v1/%6Dodels` is not a route. The query string is ignored and never sent upstream.
+- **The body** is read with `limits.max_body_bytes` enforced while it arrives: a `content-length` over the limit is refused before a byte is read, and a body sent in chunks is given up as soon as it passes the limit. An answer sent before a body was read whole, a 400 for its size or a 401, carries `connection: close`, so that the rest is not read either.
+- **A client that leaves** while its body is read, while the engine waits for the provider, or during a stream ends the call at once: the upstream request is closed and the outcome is `client_disconnect`.
+- **The stop signals** are SIGINT and SIGTERM, and on Windows Ctrl+C (SIGINT) and Ctrl+Break (SIGBREAK); Windows cannot send SIGTERM to a process, so a service manager stops the engine there with Ctrl+Break. The 10 seconds are `uvicorn`'s graceful shutdown timeout: it stops accepting, closes idle connections, and after 10 seconds cancels the calls still running, which are recorded `cancelled`. A second signal cancels them at once. Then the engine closes its HTTP clients, drains the sink and writes `engine_stopped` with the number of calls cancelled. The process exits 0.
+- **What the engine does not answer itself.** A request that is not valid HTTP/1.1 is answered by `uvicorn`: 400, `text/plain`, a fixed text that never repeats the request, and no call id; it leaves a `third_party` log line, no event. A call cancelled at the stop before its answer started is answered by `uvicorn` too, 500 `text/plain` without a call id, and its event says `cancelled` with `status` null.
+
 ### Logging, version 1
 
 The engine writes one line per call at INFO, and its own start, stop and error lines, with structured fields only: call id, tenant, route, client model, deployment, status, outcome, error code, failed step and durations. No log statement takes a body, a header value, a provider message or an exception's text. The loggers of the HTTP client and the ASGI server are kept at WARNING or above whatever level the configuration sets, and the ASGI server's access log is off. The canary test does not rely on that cap: it lowers every logger to DEBUG itself.
@@ -338,7 +355,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [x] The package installs from the repository root, and passes `ruff` and `mypy --strict`
 - [ ] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
 - [x] The engine's own tests replay every v1 recording: bodies equal as JSON, stream events byte for byte
-- [ ] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
+- [x] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
 - [ ] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
 - [x] A test with a synthetic stream in OpenAI's own shape, which the v1 corpus does not hold: a usage-only event with an empty `choices` list is dropped or relayed as the client asked
 - [x] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)

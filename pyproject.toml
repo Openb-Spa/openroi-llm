@@ -8,11 +8,11 @@ version = "0.1.0.dev0"
 description = "An LLM gateway engine: open and compatible with LiteLLM."
 requires-python = ">=3.12"
 license = "Apache-2.0"  # ADR-017
-# Each runtime dependency is added by the step of spec 002 that first uses it:
-# uvicorn (ADR-020) is still to come.
+# Each runtime dependency is added by the step of spec 002 that first uses it.
 dependencies = [
     "httpx",   # ADR-019: the HTTP client towards providers; no extras (no http2, brotli, socks)
     "pyyaml",  # ADR-021: the configuration, read with PyYAML's safe loader
+    "uvicorn==0.55.0", # ADR-020, which names this version: the ASGI server; no extras, no framework
 ]
 
 [dependency-groups]
