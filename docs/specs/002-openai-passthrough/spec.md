@@ -353,10 +353,10 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [ ] An ADR for each decision this spec rests on, in `/docs/Architecture.md`, each dependency in its own commit before it is used: the license (Apache 2.0, P-1), `httpx` for the engine, `uvicorn` as the ASGI server with no framework, `PyYAML` for the configuration, no validation library (P-5), the build, lock and development tools of the engine's package, the steps contract version 1 (P-2, in part) and the per-call event version 1 (P-3)
 - [x] A `LICENSE` file and the license field in both packages
 - [x] The package installs from the repository root, and passes `ruff` and `mypy --strict`
-- [ ] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
+- [x] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
 - [x] The engine's own tests replay every v1 recording: bodies equal as JSON, stream events byte for byte
 - [x] Tests for each refused field, each header allowlist, each code of the error table, each outcome, the usage counters of each recording, cookie and pool isolation between tenants, and the library boundary of business rule 7
-- [ ] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
+- [x] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
 - [x] A test with a synthetic stream in OpenAI's own shape, which the v1 corpus does not hold: a usage-only event with an empty `choices` list is dropped or relayed as the client asked
 - [x] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)
 - [ ] Coverage of the engine's core is at least 80%
