@@ -1,0 +1,62 @@
+# The target profile of the engine for the conformance run (spec 002, step 10).
+#
+# It describes engine.yaml, served by "python -m openroi_llm serve --port 18080".
+# The credentials are the suite's synthetic keys; test_conformance.py hands them
+# to the engine through the variables engine.yaml names.
+
+profile_version = 1
+name = "openroi-llm"
+
+[target]
+base_url = "http://127.0.0.1:18080/v1"
+
+[fake_provider]
+host = "127.0.0.1"
+port = 18081
+attacker_port = 18082
+
+[corpus]
+provider = "openrouter"
+
+[[tenants]]
+name = "tenant-a"
+client_credential = "sk-conf-client-a"
+upstream_credentials = ["sk-conf-upstream-a"]
+
+[[tenants]]
+name = "tenant-b"
+client_credential = "sk-conf-client-b"
+upstream_credentials = ["sk-conf-upstream-b"]
+
+[models]
+"conformance/chat-basic" = "chat-basic"
+"conformance/chat-stream-usage" = "chat-stream-usage"
+"conformance/chat-stream" = "chat-stream"
+"conformance/chat-stream-tool-call" = "chat-stream-tool-call"
+"conformance/chat-cached-prompt" = "chat-cached-prompt"
+"conformance/embeddings-basic" = "embeddings-basic"
+
+# The engine does not retry (spec 002): one request per call.
+[retry]
+max_attempts = 1
+retry_statuses = []
+
+[time_budgets]
+request_seconds = 10.0
+provider_timeout_seconds = 2.0  # engine.yaml: litellm_params.timeout
+isolation_extra_latency_seconds = 1.0
+record_seconds = 2.0
+
+[features]
+response_cache = false
+rate_limits = false
+
+# A provider error keeps its status (spec 002, error table): no status_map.
+
+[record_source]
+kind = "file"
+path = "events.jsonl"
+
+[log_source]
+kind = "file"
+path = ["engine.log"]

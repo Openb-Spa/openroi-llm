@@ -1,0 +1,57 @@
+# The engine's configuration for the conformance run (spec 002, implementation plan step 10).
+#
+# It is the target that profile.toml describes: two tenants, every model of the v1
+# corpus, and the fake provider of the suite as the only upstream. Every credential
+# comes from an environment variable that test_conformance.py sets to the profile's
+# synthetic keys (sk-conf-...): no real key is ever used. Relative paths are taken
+# from this file's directory; the test runs a copy of it in a temporary directory.
+
+model_list:
+  - model_name: conformance/chat-basic
+    litellm_params:
+      model: openai/chat-basic
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/chat-stream-usage
+    litellm_params:
+      model: openai/chat-stream-usage
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/chat-stream
+    litellm_params:
+      model: openai/chat-stream
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/chat-stream-tool-call
+    litellm_params:
+      model: openai/chat-stream-tool-call
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/chat-cached-prompt
+    litellm_params:
+      model: openai/chat-cached-prompt
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/embeddings-basic
+    litellm_params:
+      model: openai/embeddings-basic
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile.toml: time_budgets.provider_timeout_seconds
+
+openroi_llm:
+  config_version: 1
+  tenants:
+    - name: tenant-a
+      client_credentials: [os.environ/CONFORMANCE_CLIENT_A]
+      upstream_credentials:
+        "*": os.environ/CONFORMANCE_UPSTREAM_A
+    - name: tenant-b
+      client_credentials: [os.environ/CONFORMANCE_CLIENT_B]
+      upstream_credentials:
+        "*": os.environ/CONFORMANCE_UPSTREAM_B
+  events:
+    path: events.jsonl  # profile.toml: record_source
+    format: observation-v1
+  logging:
+    path: engine.log  # profile.toml: log_source
+    level: DEBUG

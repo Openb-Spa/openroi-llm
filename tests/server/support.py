@@ -37,6 +37,7 @@ def write_config(
     timeout: float = 5,
     max_body_bytes: int = 65_536,
     level: str = "INFO",
+    event_format: str = "event",
 ) -> Path:
     """A configuration of ``(client model, upstream model, api_base)``, two tenants."""
     config: dict[str, Any] = {
@@ -61,7 +62,7 @@ def write_config(
                 }
                 for tenant in CLIENT_KEYS
             ],
-            "events": {"path": "events.jsonl", "format": "event"},
+            "events": {"path": "events.jsonl", "format": event_format},
             "logging": {"path": "engine.log", "level": level},
             "limits": {"max_body_bytes": max_body_bytes},
         },

@@ -1,4 +1,7 @@
-"""The start command: starting, stopping, refusing to start, and the canary over real HTTP."""
+"""The start command: starting, stopping, and refusing to start.
+
+The canary over real HTTP is ``tests/test_canary.py``.
+"""
 
 import asyncio
 import io
@@ -16,17 +19,14 @@ import httpx
 import pytest
 
 from openroi_llm.__main__ import main
-from openroi_llm.logging import CAPPED_LOGGERS
 from openroi_llm.server.start import listen_host, listen_port, run_command
-from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk, response_bytes
+from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk
 from tests.server.support import (
     CANARY,
     CLIENT_KEYS,
     environ,
     events,
     log_lines,
-    log_text,
-    raw_exchange,
     running,
     write_config,
 )
@@ -314,82 +314,3 @@ def test_the_defaults_are_loopback_and_4000(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("openroi_llm.__main__.run_command", fake)
     assert main(["serve", "--config", "x.yaml"]) == 0
     assert seen == [("127.0.0.1", 4000)]
-
-
-# The canary, over real HTTP.
-
-
-def test_the_canary_reaches_no_log_line_and_no_event_over_http(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    environ(monkeypatch)
-    error = b'{"error":{"message":"' + CANARY.encode() + b'","code":"overloaded"}}'
-
-    async def provider(received: Received, writer: asyncio.StreamWriter) -> None:
-        model = json.loads(received.body)["model"]
-        if model == "up-error":
-            writer.write(response_bytes(500, error))
-        elif model == "up-event":
-            writer.write(STREAM_HEAD + chunk(EVENT) + chunk(b"data: " + error + b"\n\n"))
-        else:
-            writer.write(STREAM_HEAD + chunk(EVENT) + chunk(b"data: [DONE]\n\n") + b"0\r\n\r\n")
-        await writer.drain()
-
-    names = {*CAPPED_LOGGERS, *logging.root.manager.loggerDict}
-
-    async def scenario() -> list[bytes]:
-        async with LocalServer(provider) as upstream:
-            base = upstream.url + "/v1"
-            config = write_config(
-                tmp_path,
-                [("error", "up-error", base), ("event", "up-event", base), ("ok", "up-ok", base)],
-                level="DEBUG",
-            )
-            async with running(config) as engine:
-                for name in sorted(names):
-                    logging.getLogger(name).setLevel(logging.DEBUG)
-                bodies = []
-                async with httpx.AsyncClient(base_url=engine.url) as client:
-                    for model in ("error", "event", "ok"):
-                        answer = await client.post(
-                            f"/v1/chat/completions?{CANARY}",
-                            json=chat(
-                                model,
-                                stream=True,
-                                user=CANARY,
-                                messages=[{"role": "user", "content": CANARY}],
-                            ),
-                            headers={**AUTH, "x-request-id": "req-1", "accept": CANARY},
-                        )
-                        bodies.append(answer.content)
-                    bad = await client.post(
-                        "/v1/chat/completions", json=chat("ok", api_key=CANARY), headers=AUTH
-                    )
-                    bodies.append(bad.content)
-                    nobody = await client.post(
-                        f"/{CANARY}", headers={"authorization": f"Bearer {CANARY}"}
-                    )
-                    bodies.append(nobody.content)
-                malformed = (
-                    f"GET /{CANARY} HTTP/1.1\r\nhost: x\r\n{CANARY} no colon\r\n\r\n"
-                ).encode()
-                bodies.append(await raw_exchange(engine.port, malformed))
-                wrong = f"POST /v1/models HTTP/1.1\r\nhost: x\r\ncontent-length: x{CANARY}\r\n\r\n"
-                bodies.append(await raw_exchange(engine.port, wrong.encode()))
-            return bodies
-
-    levels = {name: logging.getLogger(name).level for name in names}
-    try:
-        bodies = asyncio.run(scenario())
-    finally:
-        for name, level in levels.items():
-            logging.getLogger(name).setLevel(level)
-    assert CANARY not in log_text(tmp_path)
-    assert CANARY not in (tmp_path / "events.jsonl").read_text(encoding="utf-8")
-    assert CANARY not in bodies[0].decode()
-    assert CANARY not in bodies[1].split(b"\n\n")[1].decode()
-    for body in bodies[3:]:
-        assert CANARY not in body.decode("latin-1")
-    assert bodies[5].startswith(b"HTTP/1.1 400")
-    assert len(events(tmp_path)) == 4
-    assert {line["event"] for line in log_lines(tmp_path)} >= {"call", "refused", "third_party"}
