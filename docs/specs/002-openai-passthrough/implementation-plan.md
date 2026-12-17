@@ -1,6 +1,6 @@
 # Implementation plan — 002 OpenAI-format pass-through engine
 
-**Status:** Approved by the General Manager on 2026-12-05. No source code is written before this plan is committed (PAD §6).
+**Status:** Closed on 2026-12-17: steps 0 to 11 are done and merged. Approved by the General Manager on 2026-12-05. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-05.
 
@@ -101,7 +101,7 @@ The next free ADR number is 017.
 
 ### 11. Close the spec
 
-- Files: `README.md` (running the engine), `docs/Architecture.md` (§1 module table, §2.1 to §2.5 for what this spec fixed), `docs/specs/002-openai-passthrough/spec.md` (criteria checked, status Closed), `docs/specs/README.md`.
+- Files: `README.md` (running the engine: install, the configuration, start and stop, what it writes, known limits), `tests/test_readme.py` (the README's example configuration loads), `docs/Architecture.md` (§1 module table and dependency rule, §2 intro and §2.1 to §2.6 for what this spec fixed; no ADR edited), `docs/specs/002-openai-passthrough/spec.md` (criteria checked with their evidence, open items, status Closed), this plan (status Closed), `docs/specs/README.md`.
 - Test: the README's example configuration is loaded by a test, so it stays valid; full suite and CI green.
 
 ## Documentation updates
