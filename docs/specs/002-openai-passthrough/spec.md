@@ -1,8 +1,8 @@
 # 002 — OpenAI-format pass-through engine
 
-**Status:** In progress since 2026-12-05, following `implementation-plan.md`. Approved by the General Manager on 2026-12-04. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each, and revised in review the same day.
+**Status:** Closed on 2026-12-17: implemented in steps 0 to 11 of `implementation-plan.md`, each merged through its own pull request, with every acceptance criterion checked. The items it leaves open are listed at the end. In progress from 2026-12-05. Approved by the General Manager on 2026-12-04. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each, and revised in review the same day.
 
-**Package:** `openroi-llm`, at the root of this repository (`pyproject.toml`, `src/openroi_llm/`, `tests/`). The conformance suite stays in `conformance/` (ADR-010).
+**Package:** `openroi-llm`, at the root of this repository (`pyproject.toml`, `src/openroi_llm/`, `tests/`). The conformance suite stays in `conformance/` (ADR-010). How to configure and run it: the repository's `README.md`.
 
 ## Purpose
 
@@ -350,7 +350,7 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 
 ## Acceptance criteria
 
-- [ ] An ADR for each decision this spec rests on, in `/docs/Architecture.md`, each dependency in its own commit before it is used: the license (Apache 2.0, P-1), `httpx` for the engine, `uvicorn` as the ASGI server with no framework, `PyYAML` for the configuration, no validation library (P-5), the build, lock and development tools of the engine's package, the steps contract version 1 (P-2, in part) and the per-call event version 1 (P-3)
+- [x] An ADR for each decision this spec rests on, in `/docs/Architecture.md`, each dependency in its own commit before it is used: the license (Apache 2.0, P-1), `httpx` for the engine, `uvicorn` as the ASGI server with no framework, `PyYAML` for the configuration, no validation library (P-5), the build, lock and development tools of the engine's package, the steps contract version 1 (P-2, in part) and the per-call event version 1 (P-3)
 - [x] A `LICENSE` file and the license field in both packages
 - [x] The package installs from the repository root, and passes `ruff` and `mypy --strict`
 - [x] The engine passes the conformance suite in CI against a two-tenant profile with a record source (`format: observation-v1`) and a log source: every applicable case `pass`, none `fail`, none `not_verifiable`; ISO-5 and ISO-6 `not_applicable`; the attacker endpoint never contacted. The profile and the configuration it runs with are committed
@@ -359,10 +359,36 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - [x] A canary test: calls made with every logger forced to DEBUG, third-party ones included, leave the canary in no log line and no event
 - [x] A test with a synthetic stream in OpenAI's own shape, which the v1 corpus does not hold: a usage-only event with an empty `choices` list is dropped or relayed as the client asked
 - [x] A lock file with hashes for the engine's package, and its CI workflow with actions pinned by SHA (Constitution §1.19, ADR-016)
-- [ ] Coverage of the engine's core is at least 80%
-- [ ] `/docs/Architecture.md` §1 and §2 updated for the modules and contracts this spec fixes
-- [ ] A `README` section on running the engine
-- [ ] This spec and the index are updated
+- [x] Coverage of the engine's core is at least 80%
+- [x] `/docs/Architecture.md` §1 and §2 updated for the modules and contracts this spec fixes
+- [x] A `README` section on running the engine
+- [x] This spec and the index are updated
+
+**Evidence at closing,** one line per criterion, in the order above:
+
+1. **The ADRs.** ADR-017 to ADR-024 in `docs/Architecture.md` §4:
+   - ADR-017 is the license; ADR-018 the package, its build, lock and tools; ADR-019 `httpx`; ADR-020 `uvicorn`; ADR-021 and ADR-024 `PyYAML` and no validation library; ADR-022 the steps contract; ADR-023 the per-call event.
+   - Each dependency came in its own commit, before the first module that imports it: PyYAML in e9d47b0 (first used in 4d0c7d4), `httpx` in 53cb9dc (first used in cd0dcc4), `uvicorn` in 4ea026f (first used in d525f7f), pinned to ADR-020's 0.55.0 in d42edbf.
+2. **The license.** `LICENSE` and `license = "Apache-2.0"` in both `pyproject.toml` files; `tests/test_package.py`.
+3. **Install, `ruff` and `mypy --strict`.** The engine's CI gate, `.github/workflows/engine.yml`, on every pull request.
+4. **The conformance suite in CI.** `tests/conformance/` (the profile, the configuration and the test) and the step "Run the engine against the conformance suite" in `engine.yml`.
+   - Result: 19 `pass`, 0 `fail`, 2 `not_applicable` (ISO-5, ISO-6), 0 `not_verifiable`, and the attacker endpoint not contacted.
+   - Runs: PR 28, and on `main` at d4bb127 (Actions run 49965860494).
+5. **Every v1 recording replayed.** `tests/call/test_recordings.py`.
+6. **The tests the criterion lists:**
+   - each refused field: `tests/call/test_checks.py`;
+   - each header allowlist: `tests/call/` and, over real HTTP, `tests/server/test_http.py`;
+   - each error code and each outcome: `tests/call/`, `tests/server/` and `tests/core/test_errors.py`;
+   - the usage counters: `tests/usage/` and `tests/call/test_recordings.py`;
+   - cookie and pool isolation: `tests/providers/test_http.py`;
+   - the library boundary: `tests/test_boundaries.py`.
+7. **The canary test.** `tests/test_canary.py`: every logger at DEBUG, both event formats, and real HTTP.
+8. **The synthetic stream in OpenAI's shape.** `tests/call/test_stub.py`.
+9. **The lock and CI.** `uv.lock` with hashes, and the actions pinned by SHA in both workflows.
+10. **Coverage.** The core is at 100%, every module of `core/`, and the engine at 99.08% against a floor of 80% that `pytest` enforces.
+11. **`docs/Architecture.md` §1 and §2.** Updated in step 11.
+12. **The README.** The section "Running the engine"; its example configuration is loaded by `tests/test_readme.py`.
+13. **This spec, the plan and the index.** Marked Closed in step 11.
 
 ## Out of scope
 
@@ -377,3 +403,33 @@ The engine writes one line per call at INFO, and its own start, stop and error l
 - The LiteLLM hooks adapter (ADR-007), the Python SDK (P-7), masking (ADR-004).
 - The overhead budget and its measurement (P-8, §1.15).
 - Publishing a package or an image (§1.19).
+
+## Open items after this spec
+
+What this spec leaves open, besides its out-of-scope list. Each is a known limit of version 1 or work for a later spec; none breaks an acceptance criterion.
+
+- **Answers the engine does not write itself.**
+  - A request that is not valid HTTP/1.1 is answered by `uvicorn`: 400, `text/plain`, with no call id.
+  - A call cancelled at the stop before its answer started is answered 500 `text/plain`, with no call id, and recorded `cancelled` with `status` null.
+  - A "shutting down" code of the error table, answered by the engine, would close this.
+- **No private certificate authority.** TLS is verified against `certifi`'s certificates only, and a private CA cannot be added.
+- **A stream that never ends.** A provider that keeps sending comments keeps a stream alive past `timeout`.
+- **The event file.**
+  - It is not rotated or reopened.
+  - Lines are handed to the system, not `fsync`ed.
+  - Two engines must not write one file.
+- **The conformance run needs fixed ports.** The run in CI listens on 18080 (the engine), 18081 (the fake provider) and 18082 (the attacker endpoint), because the suite requires fixed ports for an external target. A local run fails if they are taken.
+- **The suite's package has no license text.** Its metadata declares Apache-2.0, but `conformance/` holds no `LICENSE` file, so a wheel built from it carries no license text. The repository's `LICENSE` covers the source.
+- **LiteLLM files.**
+  - An existing `litellm_config.yaml` does not start the engine unchanged: its other sections are refused.
+  - Whether other tools accept the `openroi_llm` section has not been verified.
+- **Windows.** The engine and its tests run on Windows, but CI runs on Linux only.
+  - On Windows a service manager stops the engine with Ctrl+Break, since Windows cannot send it SIGTERM.
+- **Pending decisions** in `docs/Architecture.md` §5:
+  - P-2 (the other steps, fail-open, the hooks adapter);
+  - P-6 (an internal model for translation);
+  - P-7 (a Python SDK);
+  - P-8 (the overhead budget);
+  - P-10 (`/v1/completions`);
+  - P-12 (the price catalog);
+  - P-13 (masking).
