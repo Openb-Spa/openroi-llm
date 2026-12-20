@@ -67,6 +67,8 @@ One versioned event per call, sent to a destination the operator configures. Met
 - **Where.** A JSON Lines file, through a bounded queue that never drops a line and is drained at stop.
 - **The log** is its own contract, version 1: JSON lines, metadata only, at any level.
 
+Version 2 of the event and of the log (ADR-026, spec 003) adds what the steps did and the time they took. It is decided and not built yet: the engine writes version 1.
+
 ### 2.5 Configuration
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
@@ -123,6 +125,13 @@ The latency budget of each flow is still to be set (section 5, P-8).
   - **A public module,** `openroi_llm.steps`, holds the names a step's author imports.
 
   Alternatives considered: one step per point, which leaves every operator to write the composition; and LiteLLM's hook signatures as the contract, which ADR-007 keeps outside the core. P-2 stays open until the contract is built, and for the hooks adapter. Decided in spec 003 (Q-1 to Q-5, Q-8).
+- **ADR-026 [2026-12-20] Per-call event, version 2, with the log and the observation schema.** The event gains what the steps did: `steps`, one counted entry per step and result that was not a plain pass, and `step_seconds`, the time spent in the steps of each point. `failed_step` may name any step, by its point and its position. Reason: Constitution §1.13 asks for every open failure in the event, and the steps' time is the first figure toward the overhead budget (P-8).
+  - **Why a new version.** `failed_step` changes its meaning, and a strict reader of version 1 would refuse the new fields. The engine writes version 2 only. ADR-023 is not edited: the rest of the event stays as it decided.
+  - **When it is built.** After the `call_end` steps have run, so that the event holds their failures too.
+  - **The log's version 2** carries the same facts in the `call` line, which is made from the event.
+  - **The observation schema's version 2,** in the conformance suite, adds `step_failures`, which ERR-6 needs at L2. The suite still reads version 1. The engine writes either one, as `observation-v1`, unchanged, or `observation-v2`.
+
+  All of it stays metadata only (Constitution §1.8): a step's exception, its values and the scope are never recorded. Alternative considered: keep version 1 and record only failures in `failed_step`, which cannot tell an open failure from a closed one. Decided in spec 003 (Q-6, Q-7, Q-9).
 
 ## 5. Pending decisions
 
