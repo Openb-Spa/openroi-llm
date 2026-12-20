@@ -1,6 +1,6 @@
 # 003 — Extension points: Think
 
-**Status:** Waiting for the General Manager's answers to the open questions (section 10). Think phase of TPEV (PAD §6). No code.
+**Status:** Reviewed by the General Manager on 2026-12-20: every open question answered, each with the recommended option (section 10). The spec is written from this analysis, and lists where it departs from it. Think phase of TPEV (PAD §6). No code.
 
 **Date:** 2026-12-17.
 
@@ -283,16 +283,16 @@ None new. The contract uses the standard library only, as version 1 does. The su
 
 ## 10. Open questions for the General Manager
 
-- **[Q-1] The points.** `before_call`, `deployment_chosen`, `after_call`, `stream` and `call_end`, where `call_end` sees every exit and replaces the "error" point of Architecture §2.2 (recommended); or the six points as Architecture lists them, with an error point beside a separate end point?
-- **[Q-2] Answering without the provider.** Leave the `Answer` result to the spec that needs it, as a compatible addition (recommended); or include it now, with its rules for usage and the event?
-- **[Q-3] Failure modes.** The step declares open or closed; the configuration may only tighten it; `authenticate` and `credentials` stay closed only, and `call_end` is open only (recommended)? Or may the configuration also loosen a mode?
-- **[Q-4] A step's own error code.** `"code": "step_refused"` with the step's code in a `step_code` member, a status from a fixed list and no message (recommended); or the step's code directly in `error.code`?
-- **[Q-5] Chains.** A list of steps per point, run in order (recommended); or one step per point, with composition left to the operator's code?
-- **[Q-6] The event.** Event version 2, with the step records and `step_seconds`, by a new ADR (recommended); or keep version 1 and record only the failures, in the existing `failed_step`?
-- **[Q-7] ERR-6.** Failing tenants declared in the profile, observation schema v2, profile v2 and catalog v2 written in this spec (recommended); or ERR-6 at L1 only, without touching the observation schema?
-- **[Q-8] `deployment_chosen`.** May only refuse (recommended: changing the request there overlaps with `before_call` and with the router); or may it also replace the body, as LiteLLM's deployment hook can?
-- **[Q-9] Overhead (P-8).** This spec records `step_seconds` and leaves the p95 number and its measurement to their own spec (recommended); or fixes the number here?
-- **[Q-10] Slug and the spec itself.** The slug proposed is `003-extension-points`. Once this Think is answered, write `spec.md` from sections 3, 8 and 9, with status Draft, and add it to the index, as for specs 001 and 002.
+- **[Q-1] The points.** `before_call`, `deployment_chosen`, `after_call`, `stream` and `call_end`, where `call_end` sees every exit and replaces the "error" point of Architecture §2.2 (recommended); or the six points as Architecture lists them, with an error point beside a separate end point? Answered on 2026-12-20: the five points, with `call_end` in place of the error point.
+- **[Q-2] Answering without the provider.** Leave the `Answer` result to the spec that needs it, as a compatible addition (recommended); or include it now, with its rules for usage and the event? Answered on 2026-12-20: left to the spec that needs it.
+- **[Q-3] Failure modes.** The step declares open or closed; the configuration may only tighten it; `authenticate` and `credentials` stay closed only, and `call_end` is open only (recommended)? Or may the configuration also loosen a mode? Answered on 2026-12-20: the step declares its mode and the configuration may only tighten it.
+- **[Q-4] A step's own error code.** `"code": "step_refused"` with the step's code in a `step_code` member, a status from a fixed list and no message (recommended); or the step's code directly in `error.code`? Answered on 2026-12-20: `step_refused`, with the step's code in `step_code`.
+- **[Q-5] Chains.** A list of steps per point, run in order (recommended); or one step per point, with composition left to the operator's code? Answered on 2026-12-20: a list of steps per point.
+- **[Q-6] The event.** Event version 2, with the step records and `step_seconds`, by a new ADR (recommended); or keep version 1 and record only the failures, in the existing `failed_step`? Answered on 2026-12-20: event version 2, by a new ADR.
+- **[Q-7] ERR-6.** Failing tenants declared in the profile, observation schema v2, profile v2 and catalog v2 written in this spec (recommended); or ERR-6 at L1 only, without touching the observation schema? Answered on 2026-12-20: failing tenants declared in the profile, with the suite's version 2 contracts written in this spec.
+- **[Q-8] `deployment_chosen`.** May only refuse (recommended: changing the request there overlaps with `before_call` and with the router); or may it also replace the body, as LiteLLM's deployment hook can? Answered on 2026-12-20: it may only refuse.
+- **[Q-9] Overhead (P-8).** This spec records `step_seconds` and leaves the p95 number and its measurement to their own spec (recommended); or fixes the number here? Answered on 2026-12-20: `step_seconds` is recorded, and the p95 number is left to its own spec.
+- **[Q-10] Slug and the spec itself.** The slug proposed is `003-extension-points`. Once this Think is answered, write `spec.md` from sections 3, 8 and 9, with status Draft, and add it to the index, as for specs 001 and 002. Answered on 2026-12-20: yes; slug `003-extension-points`.
 
 ## Sources
 
