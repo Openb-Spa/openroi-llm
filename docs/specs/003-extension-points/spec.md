@@ -1,6 +1,6 @@
 # 003 — Extension points
 
-**Status:** Approved by the General Manager on 2026-12-20. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** In progress since 2026-12-21, following `implementation-plan.md`. Approved by the General Manager on 2026-12-20. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
 **Packages:** `openroi-llm`, the engine, and `openroi-llm-conformance`, the suite, for ERR-6 only.
 
