@@ -50,6 +50,8 @@ OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embed
 
 Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too. The first two steps, `authenticate` and `credentials`, are version 1 of the contract (ADR-022, spec 002). In version 1 they fail closed only, within a declared budget. The built-in steps read the configuration's tenants, and an operator may replace either one by naming a `package.module:name` in the configuration.
 
+Version 2 (ADR-025, spec 003) adds `before_call`, `deployment_chosen`, `after_call`, `stream` and `call_end`, which takes the place of the error point. It is decided and not built yet: the engine runs version 1.
+
 ### 2.3 Provider adapter interface
 
 Public (ADR-003). When the client's format is the provider's format, the adapter forwards the call and only reads the usage. Translation happens only when the formats differ (ADR-002).
@@ -64,6 +66,8 @@ One versioned event per call, sent to a destination the operator configures. Met
 - **What.** The provider's usage block as received and five disjoint counters.
 - **Where.** A JSON Lines file, through a bounded queue that never drops a line and is drained at stop.
 - **The log** is its own contract, version 1: JSON lines, metadata only, at any level.
+
+Version 2 of the event and of the log (ADR-026, spec 003) adds what the steps did and the time they took. It is decided and not built yet: the engine writes version 1.
 
 ### 2.5 Configuration
 
@@ -113,6 +117,21 @@ The latency budget of each flow is still to be set (section 5, P-8).
 - **ADR-022 [2026-12-05] Steps contract, version 1.** The first two steps of the extension contract, as spec 002 defines them: `authenticate`, which turns a client credential into a tenant context, and `credentials`, which gives the upstream credential for that tenant and the chosen deployment. Each fails closed and declares a time budget (Constitution §1.13). The built-in implementations read a static tenant table from the configuration; an operator replaces them by naming an importable object. Reason: §1.9 asks for the provider key per call from an extension point, so even the first engine needs these two steps. The other steps, fail-open, ERR-6 and the hooks adapter stay in P-2. Decided in spec 002 (Q-2).
 - **ADR-023 [2026-12-05] Per-call event, version 1.** The engine's own event, as spec 002 defines it: one per call of an authenticated tenant, on every exit, metadata only (Constitution §1.8). A JSON Lines sink writes it, and can write instead the `observation-v1` projection that the conformance suite reads. Reason: the event needs fields that the suite's strict reader would refuse, so it cannot be the observation schema itself. The projection is a public schema, so the engine knowing it does not make the suite depend on the engine. Decided in spec 002 (Q-3). Closes P-3.
 - **ADR-024 [2026-12-05] The configuration is read with a safe loader that only adds refusals.** This clarifies ADR-021, which is not edited. The engine reads the configuration with a subclass of `PyYAML`'s `SafeLoader`. The subclass constructs the same safe types and only adds refusals: a key written twice in one mapping, anchors, aliases and merge keys (`<<`). Reason: `yaml.safe_load` accepts all four. A repeated key silently keeps the last value. Anchors and aliases let one value stand for another elsewhere in the file. The strict loader that ADR-021 promises must refuse them. The engine never uses an unsafe loader or constructor. One module, `config/_yaml.py`, imports `yaml`. Tests enforce that no other module does, and that the loader's constructors are exactly those of `SafeLoader` (spec 002, plan step 4). Decided in spec 002, approved by the General Manager on 2026-12-05.
+- **ADR-025 [2026-12-20] Steps contract, version 2.** The rest of the extension contract, as spec 003 defines it. It adds to ADR-022, which is not edited: a version 1 step loads and works unchanged.
+  - **Five points:** `before_call`, `deployment_chosen`, `after_call`, `stream` and `call_end`. Each holds a list of steps, run in order and empty by default. `call_end` sees every exit of a call and takes the place of the "error" point that §2.2 listed, because a control plane that reserves something before a call has to settle it however the call ends.
+  - **What a step may do** is a closed set of results: pass, replace or refuse. `deployment_chosen` may only pass or refuse, and `call_end` only observes. A refusal gives a status and a short code, never a message, since its text could quote the prompt (Constitution §1.8). A step that answers without calling the provider is left out; adding a result later is a compatible change.
+  - **Failures.** A step declares whether it fails open or closed, and its time budget (Constitution §1.13). The configuration may close an open step, never open a closed one, so that a mistake in a file cannot turn a guard into a hole. `authenticate` and `credentials` are closed only, and `call_end` is open only.
+  - **The scope:** a mapping of one call, shared by its steps, that the engine never reads. Masking needs it to restore what it replaced.
+  - **A public module,** `openroi_llm.steps`, holds the names a step's author imports.
+
+  Alternatives considered: one step per point, which leaves every operator to write the composition; and LiteLLM's hook signatures as the contract, which ADR-007 keeps outside the core. P-2 stays open until the contract is built, and for the hooks adapter. Decided in spec 003 (Q-1 to Q-5, Q-8).
+- **ADR-026 [2026-12-20] Per-call event, version 2, with the log and the observation schema.** The event gains what the steps did: `steps`, one counted entry per step and result that was not a plain pass, and `step_seconds`, the time spent in the steps of each point. `failed_step` may name any step, by its point and its position. Reason: Constitution §1.13 asks for every open failure in the event, and the steps' time is the first figure toward the overhead budget (P-8).
+  - **Why a new version.** `failed_step` changes its meaning, and a strict reader of version 1 would refuse the new fields. The engine writes version 2 only. ADR-023 is not edited: the rest of the event stays as it decided.
+  - **When it is built.** After the `call_end` steps have run, so that the event holds their failures too.
+  - **The log's version 2** carries the same facts in the `call` line, which is made from the event.
+  - **The observation schema's version 2,** in the conformance suite, adds `step_failures`, which ERR-6 needs at L2. The suite still reads version 1. The engine writes either one, as `observation-v1`, unchanged, or `observation-v2`.
+
+  All of it stays metadata only (Constitution §1.8): a step's exception, its values and the scope are never recorded. Alternative considered: keep version 1 and record only failures in `failed_step`, which cannot tell an open failure from a closed one. Decided in spec 003 (Q-6, Q-7, Q-9).
 
 ## 5. Pending decisions
 
@@ -120,7 +139,7 @@ These are not ADRs yet.
 
 | # | Topic | Proposal |
 |---|---|---|
-| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | Steps `authenticate` and `credentials` fixed by ADR-022; the other steps, fail-open and the hooks adapter outside the core remain |
+| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | Steps `authenticate` and `credentials` fixed by ADR-022; the other steps and fail-open decided by ADR-025 and built in spec 003; the hooks adapter outside the core remains |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
 | P-8 | Engine overhead budget (p95) | No proposal yet |
