@@ -1,4 +1,4 @@
-"""The observation schema, version 1, and the JSON Lines record source."""
+"""The observation schema, versions 1 and 2, and the JSON Lines record source."""
 
 import json
 from pathlib import Path
@@ -8,11 +8,14 @@ import pytest
 from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.observation import (
     COUNTERS,
+    FAILURE_MODES,
     OBSERVATION_SCHEMA_VERSION,
+    OBSERVATION_SCHEMA_VERSIONS,
     OUTCOMES,
     Observation,
     ObservationError,
     RecordSource,
+    StepFailure,
     Usage,
     parse_observation,
     parse_records,
@@ -41,8 +44,10 @@ def _error(record: JSON) -> ObservationError:
     return caught.value
 
 
-def test_the_schema_is_version_1() -> None:
-    assert OBSERVATION_SCHEMA_VERSION == 1
+def test_the_schema_is_read_in_versions_1_and_2() -> None:
+    assert OBSERVATION_SCHEMA_VERSION == 2
+    assert OBSERVATION_SCHEMA_VERSIONS == (1, 2)
+    assert FAILURE_MODES == ("closed", "open")
     assert OUTCOMES == ("ok", "error", "client_disconnect", "cancelled", "upstream_stream_error")
     assert COUNTERS == ("input", "cache_read", "cache_write", "output", "reasoning")
 
@@ -113,8 +118,11 @@ def test_a_missing_field_is_an_error_that_names_file_line_and_field(name: str) -
 @pytest.mark.parametrize(
     ("changes", "detail"),
     [
-        ({"schema_version": 2}, "schema_version must be 1"),
-        ({"schema_version": True}, "schema_version must be 1"),
+        ({"schema_version": 3}, "schema_version must be 1 or 2"),
+        ({"schema_version": 0}, "schema_version must be 1 or 2"),
+        ({"schema_version": "2"}, "schema_version must be 1 or 2"),
+        ({"schema_version": 2.0}, "schema_version must be 1 or 2"),
+        ({"schema_version": True}, "schema_version must be 1 or 2"),
         ({"call_id": ""}, "call_id must be a non-empty string"),
         ({"call_id": 7}, "call_id must be a non-empty string"),
         ({"tenant": " "}, "tenant must be a non-empty string"),
@@ -243,3 +251,91 @@ def test_a_record_file_that_is_not_text_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(ObservationError, match="not UTF-8"):
         RecordSource(path).read()
+
+
+# Version 2: version 1 plus ``step_failures``, required.
+
+
+def _record_2(**changes: JSON) -> dict[str, JSON]:
+    return _record(**{"schema_version": 2, "step_failures": [], **changes})
+
+
+def test_a_version_1_record_has_no_step_failures() -> None:
+    record = parse_observation(_record(), source="r", line=1)
+
+    assert record.schema_version == 1
+    assert record.step_failures == ()
+
+
+def test_a_version_1_record_refuses_step_failures() -> None:
+    error = _error(_record(step_failures=[]))
+
+    assert error.detail == "1 unknown field(s)"
+
+
+def test_a_version_2_record_with_no_failed_step_is_read() -> None:
+    record = parse_observation(_record_2(), source="r", line=1)
+
+    assert record.schema_version == 2
+    assert record.step_failures == ()
+    assert record.outcome == "ok"
+
+
+def test_a_version_2_record_names_the_mode_of_each_step_that_failed() -> None:
+    record = parse_observation(
+        _record_2(step_failures=[{"mode": "open"}, {"mode": "closed"}, {"mode": "open"}]),
+        source="r",
+        line=1,
+    )
+
+    assert record.step_failures == (
+        StepFailure("open"),
+        StepFailure("closed"),
+        StepFailure("open"),
+    )
+
+
+def test_a_version_2_record_without_step_failures_is_refused() -> None:
+    record = _record_2()
+    del record["step_failures"]
+
+    assert _error(record).detail == "step_failures is missing"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "open",
+        {"mode": "open"},
+        ["open"],
+        [{"mode": "half-open-CANARY"}],
+        [{"mode": None}],
+        [{"mode": "open", "step": "before_call[0]-CANARY"}],
+        [{}],
+        [{"mode": "closed"}, {"mode": "CANARY"}],
+    ],
+)
+def test_step_failures_in_another_shape_are_refused_without_quoting_them(value: JSON) -> None:
+    error = _error(_record_2(step_failures=value))
+
+    assert error.detail.startswith("step_failures must be a list of objects")
+    assert "CANARY" not in str(error)
+    assert str(error).startswith("records.jsonl: line 7: ")
+
+
+def test_a_file_may_hold_records_of_both_versions() -> None:
+    text = (
+        json.dumps(_record(call_id="one"))
+        + "\n"
+        + json.dumps(_record_2(call_id="two", step_failures=[{"mode": "closed"}]))
+        + "\n"
+    )
+
+    records = parse_records(text, source="records.jsonl")
+
+    assert [(record.call_id, record.schema_version) for record in records] == [
+        ("one", 1),
+        ("two", 2),
+    ]
+    assert records[1].step_failures == (StepFailure("closed"),)
