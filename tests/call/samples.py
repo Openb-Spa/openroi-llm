@@ -1,6 +1,6 @@
 """Sample steps for the tests of the call: each method does what a test gives it."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 
 from openroi_llm.core.steps import CallView, DeploymentView, Pass, ReadyChains, ready_step
 from openroi_llm.usage.counters import Counters
@@ -42,6 +42,11 @@ class Sample:
     async def stream_end(self, call: CallView) -> object:
         return await self._do("stream_end", call)
 
+    async def call_end(self, call: CallView, event: Mapping[str, object]) -> object:
+        self.seen.append(("call_end", call, event))
+        behaviour = self.behaviours.get("call_end")
+        return None if behaviour is None else await behaviour(call, event)
+
 
 def doing(method: str, behaviour: Behaviour, mode: str = "closed", budget: float = 1.0) -> Sample:
     step = Sample(mode, budget)
@@ -71,4 +76,5 @@ def passing_everywhere() -> ReadyChains:
         deployment_chosen=[Sample()],
         after_call=[Sample()],
         stream=[Sample()],
+        call_end=[Sample("open")],
     )

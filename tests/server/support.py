@@ -10,12 +10,13 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from openroi_llm.core.steps import ReadyChains
 from openroi_llm.server.start import Service, listening_socket, prepare
 
 CLIENT_KEYS = {"acme": "client-acme-7f3a", "globex": "client-globex-2b9c"}
@@ -86,12 +87,28 @@ class Running:
 
 
 @contextlib.asynccontextmanager
-async def running(config: Path, *, grace: int | None = None) -> AsyncIterator[Running]:
-    """The engine of ``config``, serving; stopped as a stop signal would at the end."""
+async def running(
+    config: Path,
+    *,
+    grace: int | None = None,
+    end_seconds: float | None = None,
+    chains: ReadyChains | None = None,
+) -> AsyncIterator[Running]:
+    """The engine of ``config``, serving; stopped as a stop signal would at the end.
+
+    ``chains`` gives the engine steps the configuration cannot name.
+    """
     prepared = prepare(config)
+    if chains is not None:
+        prepared = replace(prepared, engine=replace(prepared.engine, chains=chains))
+    options: dict[str, Any] = {}
+    if grace is not None:
+        options["grace"] = grace
+    if end_seconds is not None:
+        options["end_seconds"] = end_seconds
     try:
         sock = listening_socket("127.0.0.1", 0)
-        service = Service(prepared, sock) if grace is None else Service(prepared, sock, grace=grace)
+        service = Service(prepared, sock, **options)
         task = asyncio.create_task(service.run())
         ready = asyncio.create_task(service.ready.wait())
         await asyncio.wait({task, ready}, return_when=asyncio.FIRST_COMPLETED)

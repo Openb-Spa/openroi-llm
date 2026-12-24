@@ -25,6 +25,13 @@ body passed, and destinations still come from the configuration only
 ``after_call`` steps after its usage is read, so no step changes what the event
 records. On a stream, the ``stream`` steps see each content event as it
 arrives, and what they add at its end goes before the usage and ``[DONE]``.
+
+The end of a call (its ``call_end`` steps, then its event and its log line)
+runs in a task the engine owns, started once the answer has ended or been
+given up. The request waits for it, so a full sink still slows the calls down,
+but neither the client's departure nor the request's cancellation cancels it.
+The event is built after ``call_end``, so that it holds the failures of those
+steps too (Constitution §1.13). Only the stop of the engine gives up on it.
 """
 
 import asyncio
@@ -61,12 +68,14 @@ from openroi_llm.core.steps import (
     ReadyChains,
     ReadySteps,
     Route,
+    Scope,
     StepFailure,
     StepRefused,
     StepsRecord,
     run_after_call,
     run_authenticate,
     run_before_call,
+    run_call_end,
     run_credentials,
     run_deployment_chosen,
     run_stream_end,
@@ -144,6 +153,8 @@ class Engine:
     max_event_bytes: int = DEFAULT_MAX_EVENT_BYTES
     chains: ReadyChains = field(default_factory=ReadyChains)
     """The steps of version 2, by point. Each chain may be empty."""
+    endings: set[asyncio.Task[None]] = field(default_factory=set, repr=False, compare=False)
+    """The ends of calls still running, for the stop to wait for."""
 
 
 BodyReader = Callable[[int], Awaitable[bytes | None]]
@@ -435,7 +446,10 @@ async def _watched(
     tenant: TenantContext,
 ) -> None:
     """Run the call of a known tenant, watched, and record it on every exit."""
-    work = asyncio.create_task(_caught(_serve(engine, request, answer, state, route, tenant)))
+    scope = Scope()
+    work = asyncio.create_task(
+        _caught(_serve(engine, request, answer, state, route, tenant, scope))
+    )
     gone = asyncio.create_task(request.client_gone.wait())
     try:
         await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
@@ -455,7 +469,7 @@ async def _watched(
         raise
     finally:
         gone.cancel()
-        await _record(engine, state, tenant)
+        await _end(engine, state, tenant, scope)
 
 
 def _class_name(problem: BaseException) -> str:
@@ -495,7 +509,11 @@ async def _internal_error(answer: _Answer, state: _State, problem: BaseException
 
 
 def _event(
-    state: _State, tenant: TenantContext, usage: UsageReading, outcome: Outcome
+    state: _State,
+    tenant: TenantContext,
+    usage: UsageReading,
+    outcome: Outcome,
+    ended_at: datetime,
 ) -> CallEvent:
     code = None if state.error_code is None else state.error_code.code
     if outcome in ("client_disconnect", "cancelled") and (
@@ -510,7 +528,7 @@ def _event(
         route=state.route,
         outcome=outcome,
         started_at=state.started_at,
-        ended_at=utc_now(),
+        ended_at=ended_at,
         client_request_id=state.request_id,
         model=None if upstream is None else state.model,
         deployment=None
@@ -533,20 +551,65 @@ def _event(
     )
 
 
-async def _record(engine: Engine, state: _State, tenant: TenantContext) -> None:
-    """Build the call's event, hand it to the sink and write the call's log line."""
+def _built(state: _State, tenant: TenantContext, ended_at: datetime) -> CallEvent:
+    """The call's event, as the call stands."""
     outcome: Outcome = state.outcome or "error"
     try:
-        event = _event(state, tenant, state.usage, outcome)
+        return _event(state, tenant, state.usage, outcome, ended_at)
     except EventError:
         # A usage block the event cannot hold (too deep, say): the call is still recorded.
         log_internal_error(where="call", error_class="EventError", call_id=state.call_id)
-        event = _event(state, tenant, NO_USAGE, outcome)
+        state.usage = NO_USAGE
+        return _event(state, tenant, NO_USAGE, outcome, ended_at)
+
+
+async def _end(engine: Engine, state: _State, tenant: TenantContext, scope: Scope) -> None:
+    """Record the call in a task the engine owns, and wait for it.
+
+    The answer has ended or been given up: its time is taken here. The task
+    outlives the request's, so a request cancelled while it waits loses nothing.
+    """
+    task = asyncio.create_task(_record(engine, state, tenant, scope, utc_now()))
+    engine.endings.add(task)
+    task.add_done_callback(engine.endings.discard)
+    await asyncio.shield(task)
+
+
+async def _record(
+    engine: Engine, state: _State, tenant: TenantContext, scope: Scope, ended_at: datetime
+) -> None:
+    """Run ``call_end``, then build the call's event, hand it to the sink and write its log line.
+
+    The steps see the event without what they will add to it. A cancellation is
+    the stop of the engine, past its wait: the step it found running is recorded
+    ``over_budget``, and the event is still written.
+    """
+    steps = engine.chains.call_end
+    try:
+        if steps and state.route != "models":
+            assert state.route is not None, "a tenant is known only once the route is"
+            view = CallView(state.call_id, tenant, state.route, state.stream, scope)
+            seen = _built(state, tenant, ended_at).as_event()
+            try:
+                await run_call_end(steps, view, seen, state.steps)
+            except asyncio.CancelledError:
+                _taken_in()
+    finally:
+        scope.clear()  # nothing of the call outlives it in the engine
+    event = _built(state, tenant, ended_at)
     try:
         await engine.sink.emit(event)
     except Exception as error:
         log_internal_error(where="sink", error_class=_class_name(error), call_id=state.call_id)
-    log_call(event, step_failure=state.step_failure if event.failed_step else None)
+    finally:
+        log_call(event, step_failure=state.step_failure if event.failed_step else None)
+
+
+def _taken_in() -> None:
+    """The cancellation of this task was acted on: what follows runs as if not cancelled."""
+    task = asyncio.current_task()
+    assert task is not None
+    task.uncancel()
 
 
 async def _serve(
@@ -556,6 +619,7 @@ async def _serve(
     state: _State,
     route: Route,
     tenant: TenantContext,
+    scope: Scope,
 ) -> None:
     """Everything after authentication: the body, the deployment, the provider."""
     if route == "models":
@@ -582,7 +646,7 @@ async def _serve(
     # Until ``before_call`` has run, the event names the model the client asked for.
     state.upstream = engine.deployments.get(model)
     state.model = model if state.upstream is not None else None
-    view = CallView(state.call_id, tenant, route, stream)
+    view = CallView(state.call_id, tenant, route, stream, scope)
     chains = engine.chains
     try:
         body, _ = await run_before_call(

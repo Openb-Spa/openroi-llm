@@ -13,14 +13,22 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
 import pytest
 
 from openroi_llm.__main__ import main
-from openroi_llm.server.start import listen_host, listen_port, run_command
-from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk
+from openroi_llm.core.steps import CallView, ReadyChains, ready_step
+from openroi_llm.server.start import (
+    END_SECONDS,
+    GRACE_SECONDS,
+    listen_host,
+    listen_port,
+    run_command,
+)
+from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk, response_bytes
 from tests.server.support import (
     CANARY,
     CLIENT_KEYS,
@@ -130,6 +138,113 @@ def test_a_call_cancelled_before_its_answer_started(
     assert status == 500, "uvicorn answers a request cancelled before its start"
     (record,) = events(tmp_path)
     assert (record["outcome"], record["status"]) == ("cancelled", None)
+
+
+# Stopping while calls are ending (spec 003): one wait for their call_end and their events.
+
+
+class _Settling:
+    """A ``call_end`` step that takes ``seconds``, or for ever when it is ``None``."""
+
+    failure_mode = "open"
+    budget_seconds = 60.0
+
+    def __init__(self, seconds: float | None) -> None:
+        self.seconds = seconds
+        self.entered = asyncio.Event()
+        self.ended = 0
+
+    async def call_end(self, call: CallView, event: Mapping[str, object]) -> None:
+        self.entered.set()
+        await asyncio.sleep(3600 if self.seconds is None else self.seconds)
+        self.ended += 1
+
+
+def _at_call_end(*steps: object) -> ReadyChains:
+    return ReadyChains(
+        call_end=tuple(
+            ready_step(step, "call_end", position, f"steps.call_end[{position}]")
+            for position, step in enumerate(steps)
+        )
+    )
+
+
+async def _answered(received: Received, writer: asyncio.StreamWriter) -> None:
+    writer.write(response_bytes(200, b'{"id":"x","choices":[]}'))
+    await writer.drain()
+
+
+def _stopped_while_settling(
+    tmp_path: Path, step: _Settling, *, end_seconds: float
+) -> tuple[int, float]:
+    async def scenario() -> tuple[int, float]:
+        async with LocalServer(_answered) as upstream:
+            config = write_config(tmp_path, [("m", "up-m", upstream.url + "/v1")])
+            chains = _at_call_end(step, _Settling(0))
+            async with running(config, grace=1, end_seconds=end_seconds, chains=chains) as engine:
+                async with httpx.AsyncClient(base_url=engine.url, timeout=10) as client:
+                    response = await client.post(
+                        "/v1/chat/completions", json=chat("m"), headers=AUTH
+                    )
+                # The client has its answer; the end of its call is still running.
+                await asyncio.wait_for(step.entered.wait(), 5)
+                stopping = asyncio.get_running_loop().time()
+            return response.status_code, asyncio.get_running_loop().time() - stopping
+
+    return asyncio.run(scenario())
+
+
+def test_a_stop_waits_for_a_call_end_still_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ(monkeypatch)
+    step = _Settling(1.5)  # longer than the grace of the calls in flight, within the wait
+
+    status, took = _stopped_while_settling(tmp_path, step, end_seconds=5)
+
+    assert status == 200
+    assert step.ended == 1
+    assert 1.0 < took < 5
+    (record,) = events(tmp_path)
+    assert (record["outcome"], record["status"], record["steps"]) == ("ok", 200, [])
+    assert record["step_seconds"]["call_end"] >= 1.3  # a clock may run a little short
+    lines = log_lines(tmp_path)
+    assert [line["event"] for line in lines][-2:] == ["call", "engine_stopped"]
+    assert lines[-1]["cancelled_calls"] == 0
+
+
+def test_a_call_end_that_outlasts_the_stop_is_over_budget_and_its_event_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ(monkeypatch)
+    step = _Settling(None)
+
+    status, took = _stopped_while_settling(tmp_path, step, end_seconds=0.5)
+
+    assert status == 200
+    assert step.ended == 0
+    assert took < 5, "the stop waited past its grace and its wait"
+    (record,) = events(tmp_path)
+    assert (record["outcome"], record["status"]) == ("ok", 200)
+    # The step the stop found running; the one after it did not run.
+    assert record["steps"] == [
+        {
+            "step": "call_end[0]",
+            "mode": "open",
+            "result": "over_budget",
+            "count": 1,
+            "step_code": None,
+        }
+    ]
+    lines = log_lines(tmp_path)
+    (call_line,) = [line for line in lines if line["event"] == "call"]
+    assert call_line["steps"] == record["steps"]
+    assert lines[-1]["event"] == "engine_stopped"
+    assert not [line for line in lines if line["event"] == "internal_error"]
+
+
+def test_the_stop_takes_one_wait_of_ten_seconds_for_the_calls_that_are_ending() -> None:
+    assert (GRACE_SECONDS, END_SECONDS) == (10, 10.0)
 
 
 # A real stop signal, to a real process.

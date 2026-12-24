@@ -908,9 +908,17 @@ async def run_call_end(
     Each receives a copy of the call's event as a read-only mapping. Its failure
     is recorded and changes nothing else: ``call_end`` is open only. Anything but
     ``None`` returned is ``wrong_type``.
+
+    Nothing but the stop of the engine cancels this chain, once its wait for the
+    calls that are ending is over. The step it finds running is recorded
+    ``over_budget``, the steps after it do not run, and the cancellation goes on.
     """
     for ready in steps:
         view = MappingProxyType(copy_json_object(event))
-        result, given = await _call(ready, record, "call_end", call, view)
+        try:
+            result, given = await _call(ready, record, "call_end", call, view)
+        except asyncio.CancelledError:
+            record.note(ready.label, ready.mode, "over_budget")
+            raise
         if given and result is not None:
             _failed(ready, record, "wrong_type")
