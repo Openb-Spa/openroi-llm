@@ -29,6 +29,7 @@ from openroi_llm.server.start import (
     run_command,
 )
 from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk, response_bytes
+from tests.server import step_samples
 from tests.server.support import (
     CANARY,
     CLIENT_KEYS,
@@ -40,7 +41,9 @@ from tests.server.support import (
 )
 
 AUTH = {"authorization": f"Bearer {CLIENT_KEYS['acme']}"}
+GATE = "tests.server.step_samples:GATE"
 EVENT = b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
+DONE = b"data: [DONE]\n\n"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -307,6 +310,83 @@ def test_a_stop_signal_stops_the_process_cleanly(
     assert [record["route"] for record in events(tmp_path)] == ["models"]
 
 
+# Steps named in the configuration (spec 003).
+
+
+def test_the_steps_the_configuration_names_run_in_the_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ(monkeypatch)
+    step_samples.GATE.ended.clear()
+
+    async def provider(received: Received, writer: asyncio.StreamWriter) -> None:
+        if json.loads(received.body).get("stream"):
+            writer.write(STREAM_HEAD + chunk(EVENT) + chunk(DONE) + b"0\r\n\r\n")
+        else:
+            writer.write(response_bytes(200, b'{"id":"x","choices":[]}'))
+        await writer.drain()
+
+    async def scenario() -> tuple[httpx.Response, httpx.Response, httpx.Response, int]:
+        async with LocalServer(provider) as upstream:
+            config = write_config(
+                tmp_path,
+                [("m", "up-m", upstream.url + "/v1")],
+                steps={
+                    "before_call": [{"ref": GATE, "failure_mode": "closed"}],
+                    "stream": [GATE],
+                    "call_end": [GATE],
+                },
+            )
+            async with (
+                running(config) as engine,
+                httpx.AsyncClient(base_url=engine.url, headers=AUTH) as client,
+            ):
+                refused = await client.post("/v1/chat/completions", json=chat("m", user="blocked"))
+                plain = await client.post("/v1/chat/completions", json=chat("m", user="ana"))
+                stream = await client.post(
+                    "/v1/chat/completions", json=chat("m", user="ana", stream=True)
+                )
+            return refused, plain, stream, len(upstream.received)
+
+    refused, plain, stream, sent = asyncio.run(scenario())
+
+    assert refused.status_code == 403
+    assert refused.json()["error"] == {
+        "message": "A step of the engine refused the call.",
+        "type": "refused_error",
+        "code": "step_refused",
+        "retryable": False,
+        "step_code": "user_blocked",
+    }
+    assert plain.status_code == 200
+    note = b'data: {"choices":[{"index":0,"delta":{"content":"[ana]"}}]}\n\n'
+    assert stream.content == EVENT + note + DONE
+    assert sent == 2, "the refused call never reached the provider"
+    assert step_samples.GATE.ended == [("acme", 403), ("acme", 200), ("acme", 200)]
+    first, second, third = events(tmp_path)
+    assert (first["error_code"], first["upstream_attempts"]) == ("step_refused", 0)
+    assert first["steps"] == [
+        {
+            "step": "before_call[0]",
+            "mode": "closed",
+            "result": "refused",
+            "count": 1,
+            "step_code": "user_blocked",
+        }
+    ]
+    assert second["steps"] == []
+    assert [(entry["step"], entry["result"]) for entry in third["steps"]] == [
+        ("stream[0]", "replaced")
+    ]
+    assert set(third["step_seconds"]) == {
+        "authenticate",
+        "before_call",
+        "credentials",
+        "stream",
+        "call_end",
+    }
+
+
 # Refusing to start.
 
 
@@ -336,7 +416,15 @@ def test_a_configuration_error_stops_the_start_with_one_clean_line(
 
 @pytest.mark.parametrize(
     "change",
-    ["missing file", "missing variable", "event directory", "log directory", "step"],
+    [
+        "missing file",
+        "missing variable",
+        "event directory",
+        "log directory",
+        "step",
+        "step of a point",
+        "mode of a point",
+    ],
 )
 def test_each_start_failure_is_one_line_and_exit_code_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
@@ -352,15 +440,25 @@ def test_each_start_failure_is_one_line_and_exit_code_2(
         text["openroi_llm"]["events"]["path"] = "no/such/dir/events.jsonl"
     elif change == "log directory":
         text["openroi_llm"]["logging"]["path"] = "no/such/dir/engine.log"
-    else:
+    elif change == "step":
         text["openroi_llm"]["steps"] = {"authenticate": "no_such_package.steps:authenticate"}
-    if change in ("event directory", "log directory", "step"):
+    elif change == "step of a point":
+        text["openroi_llm"]["steps"] = {"stream": [GATE, "no_such_package.steps:guard"]}
+    elif change == "mode of a point":
+        text["openroi_llm"]["steps"] = {"call_end": [{"ref": GATE, "failure_mode": "closed"}]}
+    if change not in ("missing file", "missing variable"):
         config.write_text(json.dumps(text), encoding="utf-8")
     handlers = list(logging.getLogger().handlers)
     err = io.StringIO()
     assert run_command(config, "127.0.0.1", _free_port(), stderr=err) == 2
     lines = err.getvalue().splitlines()
     assert len(lines) == 1 and lines[0].startswith("openroi-llm: "), lines
+    named = {
+        "step of a point": "openroi_llm.steps.stream[1] (no_such_package.steps:guard)",
+        "mode of a point": f"openroi_llm.steps.call_end[0] ({GATE})",
+    }
+    assert named.get(change, "") in lines[0]
+    assert not (tmp_path / "events.jsonl").exists()
     assert CLIENT_KEYS["acme"] not in err.getvalue()
     assert logging.getLogger().handlers == handlers, "the log is put back"
     assert not (tmp_path / "events.jsonl").exists()

@@ -9,7 +9,7 @@ block ends. The events and the log are read from their files afterwards.
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -39,6 +39,7 @@ def write_config(
     max_body_bytes: int = 65_536,
     level: str = "INFO",
     event_format: str = "event",
+    steps: Mapping[str, object] | None = None,
 ) -> Path:
     """A configuration of ``(client model, upstream model, api_base)``, two tenants."""
     config: dict[str, Any] = {
@@ -68,6 +69,8 @@ def write_config(
             "limits": {"max_body_bytes": max_body_bytes},
         },
     }
+    if steps is not None:
+        config["openroi_llm"]["steps"] = dict(steps)
     path = directory / "engine.yaml"
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return path

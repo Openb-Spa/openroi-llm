@@ -34,12 +34,13 @@ from openroi_llm.config.model import (
     LimitsConfig,
     LoggingConfig,
     LogLevel,
+    StepEntryConfig,
     StepsConfig,
     Tenant,
 )
 from openroi_llm.core.event import EVENT_FORMATS
 from openroi_llm.core.secret import Secret
-from openroi_llm.core.steps import STEP_REFERENCE
+from openroi_llm.core.steps import POINTS, STEP_REFERENCE
 from openroi_llm.core.tenant import is_tenant_name
 
 CONFIG_VERSION = 1
@@ -311,18 +312,59 @@ class _Reader:
 
     def _steps(self, value: object) -> StepsConfig:
         where = "openroi_llm.steps"
-        fields = self._mapping(value, where, optional=("authenticate", "credentials"))
+        fields = self._mapping(value, where, optional=("authenticate", "credentials", *POINTS))
         found: dict[str, str | None] = {}
         for key in ("authenticate", "credentials"):
-            if key in fields:
-                at = f"{where}.{key}"
-                reference = self._string(fields[key], at)
-                if not STEP_REFERENCE.fullmatch(reference):
-                    self._fail(at, "must be written package.module:name")
-                found[key] = reference
-            else:
-                found[key] = None
-        return StepsConfig(authenticate=found["authenticate"], credentials=found["credentials"])
+            found[key] = self._reference(fields[key], f"{where}.{key}") if key in fields else None
+        chains = {
+            point: self._step_entries(fields.get(point, []), f"{where}.{point}") for point in POINTS
+        }
+        return StepsConfig(
+            authenticate=found["authenticate"],
+            credentials=found["credentials"],
+            before_call=chains["before_call"],
+            deployment_chosen=chains["deployment_chosen"],
+            after_call=chains["after_call"],
+            stream=chains["stream"],
+            call_end=chains["call_end"],
+        )
+
+    def _reference(self, value: object, where: str) -> str:
+        reference = self._string(value, where)
+        if not STEP_REFERENCE.fullmatch(reference):
+            # Not shown: it does not have the shape of a reference, so it may be anything.
+            self._fail(where, "must be written package.module:name")
+        return reference
+
+    def _step_entries(self, value: object, where: str) -> tuple[StepEntryConfig, ...]:
+        """The steps of one point, in order. The list may be empty; no reference comes twice."""
+        if not isinstance(value, list):
+            self._fail(where, "must be a list")
+        entries: list[StepEntryConfig] = []
+        first_at: dict[str, str] = {}
+        for index, item in enumerate(value):
+            at = f"{where}[{index}]"
+            entry = self._step_entry(item, at)
+            if entry.ref in first_at:
+                self._fail(at, f"names the same step as {first_at[entry.ref]}")
+            first_at[entry.ref] = at
+            entries.append(entry)
+        return tuple(entries)
+
+    def _step_entry(self, value: object, where: str) -> StepEntryConfig:
+        """A reference, or a mapping with ``ref`` and, to close the step, ``failure_mode``."""
+        if isinstance(value, str):
+            return StepEntryConfig(self._reference(value, where))
+        if not isinstance(value, dict):
+            self._fail(where, "must be a reference, package.module:name, or a mapping with ref")
+        fields = self._mapping(value, where, required=("ref",), optional=("failure_mode",))
+        reference = self._reference(fields["ref"], f"{where}.ref")
+        if "failure_mode" not in fields:
+            return StepEntryConfig(reference)
+        if fields["failure_mode"] != "closed" or type(fields["failure_mode"]) is not str:
+            # The configuration may close a step. It never opens one that declares itself closed.
+            self._fail(f"{where}.failure_mode", "may only be closed")
+        return StepEntryConfig(reference, closed=True)
 
     def _tenants(
         self, value: object, deployments: Mapping[str, Deployment], steps: StepsConfig

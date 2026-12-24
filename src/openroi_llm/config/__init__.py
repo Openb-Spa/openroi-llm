@@ -12,6 +12,7 @@ from openroi_llm.config.model import (
     HttpConfig,
     LimitsConfig,
     LoggingConfig,
+    StepEntryConfig,
     StepsConfig,
     Tenant,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "HttpConfig",
     "LimitsConfig",
     "LoggingConfig",
+    "StepEntryConfig",
     "StepsConfig",
     "Tenant",
     "load_config",

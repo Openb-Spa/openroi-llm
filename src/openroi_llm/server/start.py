@@ -3,9 +3,9 @@
 ``run_command`` is what ``python -m openroi_llm serve`` runs. In order:
 
 1. **Prepare**, before anything listens: read the configuration, set up the
-   log, load the steps, open the event file. Any failure stops the start with
-   one line on standard error, the error's own message (which never holds a
-   value), and exit code 2.
+   log, import and check the steps it names, open the event file. Any failure
+   stops the start with one line on standard error, the error's own message
+   (which never holds a value), and exit code 2.
 2. **Listen** on the host and port: a socket of the engine's own, so that a
    port already taken is one clean line and exit code 1.
 3. **Serve** with ``uvicorn``, configured so that it adds nothing to the
@@ -41,8 +41,14 @@ import uvicorn
 from openroi_llm.config import Config, ConfigError, load_config
 from openroi_llm.core.call import Engine, Upstream
 from openroi_llm.core.event import CallEvent
-from openroi_llm.core.step_loading import load_steps
-from openroi_llm.core.steps import DeploymentView, ReadySteps, StepContractError
+from openroi_llm.core.step_loading import load_chains, load_steps
+from openroi_llm.core.steps import (
+    POINTS,
+    DeploymentView,
+    ReadyChains,
+    ReadySteps,
+    StepContractError,
+)
 from openroi_llm.logging import (
     LoggingSetup,
     LoggingSetupError,
@@ -118,7 +124,9 @@ class Prepared:
     logging: LoggingSetup
 
 
-def engine_of(config: Config, steps: ReadySteps, sink: CountingSink) -> Engine:
+def engine_of(
+    config: Config, steps: ReadySteps, sink: CountingSink, chains: ReadyChains | None = None
+) -> Engine:
     """The call's view of a configuration."""
     deployments = {
         name: Upstream(
@@ -138,6 +146,7 @@ def engine_of(config: Config, steps: ReadySteps, sink: CountingSink) -> Engine:
         pool=ClientPool(max_connections=config.http.max_connections, proxy=config.http.proxy),
         sink=sink,
         max_body_bytes=config.limits.max_body_bytes,
+        chains=chains or ReadyChains(),
     )
 
 
@@ -159,10 +168,11 @@ def prepare(path: Path, *, log_stream: TextIO | None = None) -> Prepared:
             credentials=config.steps.credentials,
             tenants=config.tenants,
         )
+        chains = load_chains({point: getattr(config.steps, point) for point in POINTS})
         sink = CountingSink(
             JsonLinesSink(config.events.path, config.events.format, config.events.queue_size)
         )  # opened last: a failure before it leaves no event file behind
-        engine = engine_of(config, steps, sink)
+        engine = engine_of(config, steps, sink, chains)
     except (SinkOpenError, StepContractError) as error:
         setup.close()
         raise StartError(str(error)) from None

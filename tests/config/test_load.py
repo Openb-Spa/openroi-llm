@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from openroi_llm.config import ConfigError, load_config
+from openroi_llm.config import ConfigError, StepEntryConfig, load_config
 from openroi_llm.config.load import DEFAULT_TIMEOUT_SECONDS
 from tests.config.support import (
     CANARY,
@@ -819,3 +819,102 @@ def test_a_step_reference_that_is_not_a_string(tmp_path: Path) -> None:
     document = base()
     document["openroi_llm"]["steps"] = {"credentials": None}
     refused(tmp_path, document, "openroi_llm.steps.credentials", "must be a string")
+
+
+# The steps of the five points (spec 003)
+
+POINTS = ("before_call", "deployment_chosen", "after_call", "stream", "call_end")
+
+
+def with_steps(**steps: object) -> dict[str, Any]:
+    document = base()
+    document["openroi_llm"]["steps"] = steps
+    return document
+
+
+def test_a_point_has_no_step_by_default(tmp_path: Path) -> None:
+    for document in (base(), with_steps(), with_steps(**{point: [] for point in POINTS})):
+        steps = load(tmp_path, document).steps
+        assert [getattr(steps, point) for point in POINTS] == [()] * 5
+
+
+def test_both_forms_of_an_entry(tmp_path: Path) -> None:
+    document = with_steps(
+        authenticate="acme.auth:step",
+        before_call=[
+            "acme.quota:reserve",
+            {"ref": "acme.masking:mask", "failure_mode": "closed"},
+            {"ref": "acme.audit:note"},
+        ],
+        after_call=["acme.masking:restore"],
+        stream=["acme.masking:restore"],
+        call_end=["acme.quota:settle"],
+    )
+
+    steps = load(tmp_path, document).steps
+
+    assert steps.authenticate == "acme.auth:step"
+    assert steps.before_call == (
+        StepEntryConfig("acme.quota:reserve", closed=False),
+        StepEntryConfig("acme.masking:mask", closed=True),
+        StepEntryConfig("acme.audit:note", closed=False),
+    )
+    assert steps.deployment_chosen == ()
+    assert steps.after_call == steps.stream == (StepEntryConfig("acme.masking:restore"),)
+    assert steps.call_end == (StepEntryConfig("acme.quota:settle"),)
+
+
+@pytest.mark.parametrize("point", POINTS)
+@pytest.mark.parametrize(
+    ("value", "where", "problem"),
+    [
+        ("acme.quota:reserve", "", "must be a list"),
+        (None, "", "must be a list"),
+        ({"ref": "acme.quota:reserve"}, "", "must be a list"),
+        ([7], "[0]", "must be a reference, package.module:name, or a mapping with ref"),
+        ([None], "[0]", "must be a reference"),
+        ([["acme.quota:reserve"]], "[0]", "must be a reference"),
+        (["acme.quota:reserve", ""], "[1]", "must not be empty"),
+        (["acme.quota:reserve", "quota:reserve"], "[1]", "must be written package.module:name"),
+        ([f"{CANARY}"], "[0]", "must be written package.module:name"),
+        ([{}], "[0].ref", "is required"),
+        ([{"failure_mode": "closed"}], "[0].ref", "is required"),
+        ([{"ref": 7}], "[0].ref", "must be a string"),
+        ([{"ref": f"acme.{CANARY}"}], "[0].ref", "must be written package.module:name"),
+        ([{"ref": "a.b:c", "mode": "closed"}], "[0].mode", "is not a known key"),
+        ([{"ref": "a.b:c", "budget_seconds": 5}], "[0].budget_seconds", "is not a known key"),
+        ([{"ref": "a.b:c", CANARY: 1}], "[0].[#1]", "is not a known key"),
+        ([{"ref": "a.b:c", "failure_mode": "open"}], "[0].failure_mode", "may only be closed"),
+        ([{"ref": "a.b:c", "failure_mode": CANARY}], "[0].failure_mode", "may only be closed"),
+        ([{"ref": "a.b:c", "failure_mode": True}], "[0].failure_mode", "may only be closed"),
+        ([{"ref": "a.b:c", "failure_mode": None}], "[0].failure_mode", "may only be closed"),
+        ([{"ref": "a.b:c", "failure_mode": ["closed"]}], "[0].failure_mode", "may only be closed"),
+        (["a.b:c", "a.b:d", "a.b:c"], "[2]", "names the same step as openroi_llm.steps."),
+        (["a.b:c", {"ref": "a.b:c", "failure_mode": "closed"}], "[1]", "names the same step as"),
+    ],
+)
+def test_a_list_of_steps_that_is_refused(
+    tmp_path: Path, point: str, value: object, where: str, problem: str
+) -> None:
+    error = refused(
+        tmp_path, with_steps(**{point: value}), f"openroi_llm.steps.{point}{where}", problem
+    )
+    if "names the same step" in problem:
+        assert error.problem == f"names the same step as openroi_llm.steps.{point}[0]"
+
+
+def test_the_same_reference_may_serve_several_points(tmp_path: Path) -> None:
+    steps = load(
+        tmp_path,
+        with_steps(before_call=["a.b:c"], stream=["a.b:c"], call_end=["a.b:c"]),
+    ).steps
+    assert steps.before_call == steps.stream == steps.call_end == (StepEntryConfig("a.b:c"),)
+
+
+def test_a_point_that_does_not_exist_is_an_unknown_key(tmp_path: Path) -> None:
+    refused(
+        tmp_path,
+        with_steps(on_error=["a.b:c"]),
+        "openroi_llm.steps.on_error",
+        "is not a known key",
+    )
