@@ -1,4 +1,5 @@
-"""The call (spec 002): one async function from a client's request to its answer and its event.
+"""The call (specs 002 and 003): one async function from a client's request to its
+answer and its event.
 
 ``handle_call`` takes a request that no transport has interpreted (method, path,
 headers, a body it reads itself, and an event set when the client goes away)
@@ -9,11 +10,20 @@ server.
 
 The order of checks is the spec's: route, method, client credential
 (``authenticate``), then the body (size and JSON, refused fields, ``model``),
-the deployment, and last the ``credentials`` step. Until a tenant is known a
-refusal leaves one log line and no event (business rule 5). From then on, the
-call runs as a task of its own, watched against the client's departure and the
-engine's stop, and one ``finally`` hands its event to the sink and writes its
-log line, whatever the way it ends.
+the ``before_call`` steps, the deployment and its ``deployment_chosen`` steps,
+and last the ``credentials`` step. Until a tenant is known a refusal leaves one
+log line and no event (business rule 5). From then on, the call runs as a task
+of its own, watched against the client's departure and the engine's stop, and
+one ``finally`` hands its event to the sink and writes its log line, whatever
+the way it ends.
+
+The steps of version 2 (spec 003) run in chains, each empty by default. With
+the chains empty, what reaches the provider and the client is what spec 002
+sends. A body a ``before_call`` step returns passes the checks the client's
+body passed, and destinations still come from the configuration only
+(Constitution §1.10). A provider's plain 2xx answer goes through the
+``after_call`` steps after its usage is read, so no step changes what the event
+records.
 """
 
 import asyncio
@@ -23,11 +33,12 @@ import re
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final, NoReturn, Protocol
+from typing import Final, NoReturn, Protocol, cast
 
 from openroi_llm.core.errors import (
     EngineError,
     engine_error,
+    step_refused,
     upstream_error,
     upstream_stream_error,
 )
@@ -42,14 +53,21 @@ from openroi_llm.core.event import (
 )
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
+    Accept,
+    CallView,
     DeploymentView,
     FailureReason,
+    ReadyChains,
     ReadySteps,
     Route,
     StepFailure,
+    StepRefused,
     StepsRecord,
+    run_after_call,
     run_authenticate,
+    run_before_call,
     run_credentials,
+    run_deployment_chosen,
 )
 from openroi_llm.core.tenant import TenantContext
 from openroi_llm.logging import log_call, log_internal_error, log_refused
@@ -121,6 +139,8 @@ class Engine:
     sink: EventSink
     max_body_bytes: int
     max_event_bytes: int = DEFAULT_MAX_EVENT_BYTES
+    chains: ReadyChains = field(default_factory=ReadyChains)
+    """The steps of version 2, by point. Each chain may be empty."""
 
 
 BodyReader = Callable[[int], Awaitable[bytes | None]]
@@ -259,6 +279,52 @@ def _parse_json(raw: bytes) -> object:
         return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
+
+
+def _written(body: Mapping[str, object]) -> bytes | None:
+    """``body`` as compact UTF-8 JSON, or ``None`` when it cannot be written."""
+    try:
+        text = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        return text.encode("utf-8")
+    except (ValueError, RecursionError):  # a number too long to write, a lone surrogate
+        return None
+
+
+def _accept_request(engine: Engine, model: str, stream: bool) -> Accept:
+    """The checks on a body a ``before_call`` step returned: those the client's body passed.
+
+    It holds no refused field and has the types the client's body must have; it
+    keeps the client's ``stream``; written out, it is at most
+    ``limits.max_body_bytes``; and when it changes ``model``, the new one is
+    configured. A step cannot open what the engine closes (Constitution §1.10).
+    """
+    current = model
+
+    def accept(body: dict[str, object]) -> bool:
+        nonlocal current
+        new_model = body.get("model")
+        new_stream = body.get("stream", False)
+        if (
+            any(name in body for name in REFUSED_FIELDS)
+            or not isinstance(new_model, str)
+            or type(new_stream) is not bool
+            or new_stream != stream
+            or not isinstance(body.get("stream_options", {}), dict)
+            or (new_model != current and new_model not in engine.deployments)
+        ):
+            return False
+        written = _written(body)
+        if written is None or len(written) > engine.max_body_bytes:
+            return False
+        current = new_model
+        return True
+
+    return accept
+
+
+def _accept_answer(body: dict[str, object]) -> bool:
+    """The check on a body an ``after_call`` step returned: it can be written."""
+    return _written(body) is not None
 
 
 def _is_event_stream(content_type: str | None) -> bool:
@@ -479,20 +545,37 @@ async def _serve(
         await answer.error(engine_error("invalid_request"))
         return
     state.stream = stream
-    upstream = engine.deployments.get(model)
-    if upstream is None:
-        await answer.error(engine_error("model_not_found"))
-        return
-    state.model = model
-    state.upstream = upstream
-    endpoint: Endpoint = "embeddings" if route == "embeddings" else "chat.completions"
+    # Until ``before_call`` has run, the event names the model the client asked for.
+    state.upstream = engine.deployments.get(model)
+    state.model = model if state.upstream is not None else None
+    view = CallView(state.call_id, tenant, route, stream)
+    chains = engine.chains
     try:
+        body, _ = await run_before_call(
+            chains.before_call, view, body, state.steps, _accept_request(engine, model, stream)
+        )
+        # The model is the one of the body the chain leaves: a step may map a name of
+        # its own to a configured model.
+        model = cast(str, body["model"])
+        upstream = engine.deployments.get(model)
+        state.upstream = upstream
+        state.model = model if upstream is not None else None
+        if upstream is None:
+            await answer.error(engine_error("model_not_found"))
+            return
+        await run_deployment_chosen(
+            chains.deployment_chosen, view, upstream.deployment, state.steps
+        )
         credential = await run_credentials(engine.steps, tenant, upstream.deployment, state.steps)
+    except StepRefused as refusal:
+        await answer.error(step_refused(refusal.status, refusal.code))
+        return
     except StepFailure as error:
-        state.failed_step = "credentials"
+        state.failed_step = error.step
         state.step_failure = error.reason
         await answer.error(engine_error("step_failed"))
         return
+    endpoint: Endpoint = "embeddings" if route == "embeddings" else "chat.completions"
     outgoing = build_request(
         upstream.deployment,
         endpoint,
@@ -529,7 +612,7 @@ async def _serve(
         elif stream and response.status == 200 and _is_event_stream(response.content_type):
             await _relay_stream(engine, answer, state, endpoint, response, wants_usage)
         else:
-            await _relay_body(answer, state, endpoint, response)
+            await _relay_body(engine, answer, state, endpoint, response, view)
 
 
 def _answered_unusable(state: _State, status: int) -> EngineError:
@@ -561,9 +644,18 @@ async def _models(engine: Engine, answer: _Answer, state: _State) -> None:
 
 
 async def _relay_body(
-    answer: _Answer, state: _State, endpoint: Endpoint, response: UpstreamResponse
+    engine: Engine,
+    answer: _Answer,
+    state: _State,
+    endpoint: Endpoint,
+    response: UpstreamResponse,
+    view: CallView,
 ) -> None:
-    """A provider's 2xx answer, read whole, then relayed byte for byte."""
+    """A provider's 2xx answer, read whole, then relayed.
+
+    Without ``after_call`` steps, or when none replaced the body, the client gets
+    the provider's bytes. The usage is read before the steps run.
+    """
     failed: EngineError | None = None
     parts: list[bytes] = []
     try:
@@ -582,6 +674,28 @@ async def _relay_body(
     usage = parsed.get("usage") if isinstance(parsed, dict) else None
     state.usage = read_usage(usage, endpoint)
     content_type = _provider_header(response.content_type)
+    steps = engine.chains.after_call
+    if steps:
+        if not isinstance(parsed, dict):
+            # The steps cannot see this body, so it is not relayed behind their back.
+            await answer.error(engine_error("upstream_invalid_response"))
+            return
+        try:
+            left, replaced = await run_after_call(
+                steps, view, parsed, state.usage.usage, state.steps, _accept_answer
+            )
+        except StepRefused as refusal:
+            await answer.error(step_refused(refusal.status, refusal.code))
+            return
+        except StepFailure as error:
+            state.failed_step = error.step
+            state.step_failure = error.reason
+            await answer.error(engine_error("step_failed"))
+            return
+        if replaced:
+            written = _written(left)
+            assert written is not None, "a replaced body was checked when it was returned"
+            body, content_type = written, JSON_TYPE
     extra = [] if content_type is None else [("content-type", content_type)]
     state.outcome = "ok"
     await answer.plain(response.status, body, *extra)
