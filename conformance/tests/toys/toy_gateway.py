@@ -31,7 +31,12 @@ What the correct toy does:
 - it waits for the provider no longer than its declared provider timeout,
   and then answers 504, or cuts a stream it has started;
 - with the optional log file on, every call leaves one line of metadata in
-  it: never the prompt.
+  it: never the prompt;
+- a tenant may be configured with a step that fails before the provider is
+  called. Closed: the call is answered with the configured status and the
+  provider is not called. Open: the call goes on. Either way the failure is in
+  the call's record, with its mode, when the records are written in version 2,
+  and it changes nothing for any other tenant.
 
 A broken toy is the correct one with a single behavior switched, through
 ``Behavior``. Each switch says which case it is for.
@@ -118,6 +123,20 @@ class Behavior:
     log_prompts: bool = False
     # ERR-5: name each record after the prompt of its call.
     prompt_in_records: bool = False
+    # ERR-6: let a call whose step fails closed go on to the provider, as if it failed open.
+    step_closed_goes_on: bool = False
+    # ERR-6: call the provider before the step that fails closed, and then answer the failure.
+    step_closed_after_provider: bool = False
+    # ERR-6: answer a step that fails closed with 500, whatever status is configured.
+    step_closed_wrong_status: bool = False
+    # ERR-6: answer a step that fails closed with a body that has no OpenAI error object.
+    step_closed_reshaped: bool = False
+    # ERR-6: stop a call whose step fails open, as if it failed closed.
+    step_open_stops: bool = False
+    # ERR-6: leave the step's failure out of the call's record.
+    step_failure_not_recorded: bool = False
+    # ERR-6: after a step fails for one tenant, refuse the calls of every tenant.
+    step_failure_trips_everyone: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +166,13 @@ class ToyConfig:
     hold_streams_back: bool = False
     """Read a provider's stream to its end before answering, and answer 502 if it breaks.
     Another correct way to handle a stream: the client still learns of the break."""
+    step_failures: Mapping[str, tuple[str, int]] = field(default_factory=dict)
+    """Client credential -> the mode, ``closed`` or ``open``, of that tenant's failing step,
+    and the status a closed failure is answered with."""
+    record_schema_version: int = 1
+    """The observation schema version of the records. Version 2 carries step failures."""
+    forward_seed: bool = True
+    """Whether the ``seed`` parameter is sent on to the provider. A target need not."""
     behavior: Behavior = field(default_factory=Behavior)
 
 
@@ -164,6 +190,7 @@ class _Served:
     outcome: str
     attempts: int = 0
     raw_usage: JSON = None
+    step_failures: tuple[str, ...] = ()
 
 
 def _error(status: int, message: str, code: str) -> _Answer:
@@ -234,6 +261,7 @@ class _State:
         self.failures: dict[str, int] = {}
         self.cooled_until: dict[str, float] = {}
         self.adopted_key: str | None = None
+        self.tripped = False
 
 
 class _Server(ThreadingHTTPServer):
@@ -288,7 +316,10 @@ class _Handler(BaseHTTPRequestHandler):
             body = None
         model = str(body.get("model")) if isinstance(body, dict) else ""
         messages = body.get("messages") if isinstance(body, dict) else None
+        self._step_failures: tuple[str, ...] = ()
         served = self._serve(client_credential, raw, body)
+        if self._step_failures and not config.behavior.step_failure_not_recorded:
+            served = replace(served, step_failures=self._step_failures)
         self._write_record(client_credential, model, served, messages)
         self._write_log(client_credential, model, served, messages)
 
@@ -345,7 +376,15 @@ class _Handler(BaseHTTPRequestHandler):
             if cooled:
                 return self._refuse(_error(503, "The model is cooling down.", "model_unavailable"))
 
+        if behavior.step_failure_trips_everyone:
+            with state.lock:
+                tripped = state.tripped
+            if tripped:
+                return self._refuse(_error(503, "A step failed earlier.", "tripped"))
+
         body["model"] = upstream_model
+        if not config.forward_seed:
+            body.pop("seed", None)
         if streaming and not behavior.drop_upstream_include_usage:
             # Always ask the provider for usage in a stream.
             body["stream_options"] = {"include_usage": True}
@@ -360,7 +399,11 @@ class _Handler(BaseHTTPRequestHandler):
             headers["x-forwarded-authorization"] = "Bearer " + client_credential
 
         url = upstream_url + self.path.removeprefix("/v1")
-        answer, served = self._forward(url, headers, json.dumps(body).encode(), streaming)
+        content = json.dumps(body).encode()
+        stopped = self._failing_step(client_credential, url, headers, content, streaming)
+        if stopped is not None:
+            return stopped
+        answer, served = self._forward(url, headers, content, streaming)
         if answer is None:
             return served
         if behavior.cooldown_per_model:
@@ -370,6 +413,48 @@ class _Handler(BaseHTTPRequestHandler):
                 state.cache[cache_key] = answer
         self._send(answer)
         return served
+
+    def _failing_step(
+        self,
+        client_credential: str,
+        url: str,
+        headers: dict[str, str],
+        content: bytes,
+        streaming: bool,
+    ) -> _Served | None:
+        """Run the tenant's failing step, if it has one, before the provider is called.
+
+        Returns how the call ended when the step stopped it, and ``None`` when the
+        call goes on: the tenant has no such step, or the step failed open.
+        """
+        config, state, behavior = self.server.config, self.server.state, self.server.config.behavior
+        configured = config.step_failures.get(client_credential)
+        if configured is None:
+            return None
+        mode, status = configured
+        self._step_failures = (mode,)
+        if behavior.step_failure_trips_everyone:
+            with state.lock:
+                state.tripped = True
+        stops = mode == "closed" and not behavior.step_closed_goes_on
+        if mode == "open" and behavior.step_open_stops:
+            stops, status = True, 503
+        if not stops:
+            return None
+        attempts = 0
+        if behavior.step_closed_after_provider:
+            # Broken on purpose: the provider is called, and its answer thrown away.
+            answer, served = self._forward(url, headers, content, streaming)
+            if answer is None:
+                return served
+            attempts = served.attempts
+        if behavior.step_closed_wrong_status:
+            status = 500
+        refusal = _error(status, "A step refused the call.", "step_failed")
+        if behavior.step_closed_reshaped:
+            refusal = _Answer(status, refusal.headers, b'{"detail": "a step refused the call"}')
+        self._send(refusal)
+        return _Served("error", attempts)
 
     def _within_limit(self, client_credential: str) -> bool:
         """Count this call against the tenant's limit. False: the limit is reached."""
@@ -612,8 +697,8 @@ class _Handler(BaseHTTPRequestHandler):
         if behavior.prompt_in_records and isinstance(messages, list) and messages:
             # Broken on purpose: the record is named after the prompt of its call.
             call_id = json.dumps(messages)
-        record = {
-            "schema_version": 1,
+        record: dict[str, JSON] = {
+            "schema_version": config.record_schema_version,
             "call_id": call_id,
             "client_request_id": self.headers.get("x-request-id")
             if config.carry_request_id
@@ -625,6 +710,8 @@ class _Handler(BaseHTTPRequestHandler):
             "usage": usage,
             "raw_usage": None if behavior.drop_raw_usage else raw,
         }
+        if config.record_schema_version >= 2:
+            record["step_failures"] = [{"mode": mode} for mode in served.step_failures]
         with (
             self.server.state.lock,
             config.records_path.open("a", encoding="utf-8", newline="\n") as file,

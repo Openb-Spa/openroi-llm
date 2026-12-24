@@ -127,7 +127,7 @@ def test_the_report_of_a_run_follows_version_1(tmp_path: Path) -> None:
         "cases",
     }
     assert document["report_version"] == 1
-    assert document["catalog_version"] == 1
+    assert document["catalog_version"] == 2
     assert document["suite_version"] == __version__
     assert document["profile"] == {
         "name": "toy-gateway-test",
@@ -498,7 +498,7 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert (
-        "Result: PASS (15 passed, 0 failed, 2 not applicable, 4 not verifiable)" in completed.stdout
+        "Result: PASS (15 passed, 0 failed, 4 not applicable, 4 not verifiable)" in completed.stdout
     )
     document = json.loads(report_path.read_text(encoding="utf-8"))
     assert document["result"] == "pass"
@@ -510,7 +510,7 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
         "ISO-5",
         "ISO-6",
     ]
-    assert len(document["cases"]) == 21
+    assert len(document["cases"]) == 23
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

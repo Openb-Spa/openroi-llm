@@ -83,7 +83,7 @@ Each case ends with one result:
 
 ## Write a target profile
 
-A profile is a TOML file, version 1, that says how to reach the target and what it claims. The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
+A profile is a TOML file, version 1 or 2, that says how to reach the target and what it claims. Version 2 is version 1 plus the optional `[[extension_failures]]` list, described [below](#tenants-whose-calls-fail-in-a-step-version-2). The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
 
 ### Credentials are synthetic
 
@@ -93,7 +93,7 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 
 | Key | Required | Meaning |
 |---|---|---|
-| `profile_version` | yes | The integer `1` |
+| `profile_version` | yes | The integer `1` or `2` |
 | `name` | yes | A name for the report |
 | `target.base_url` | yes | The target's OpenAI-compatible base URL, ending in `/v1` |
 | `fake_provider.host`, `.port`, `.attacker_port` | yes | Where the fake provider and the attacker endpoint listen. Fixed ports: you configure the target's upstream to this address before the run |
@@ -113,8 +113,9 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 | `errors.status_map` | no | Provider error status → the status the target answers with, as `{ "503" = 502 }`, from 400 to 599. A status not named passes through unchanged (ERR-1, ERR-2) |
 | `record_source` | no | `kind = "file"` with `path`: the JSON Lines file of the target's per-call records, in the observation schema. Enables L2 |
 | `log_source` | no | `kind = "file"` with `path`: one text file or a list of them, where the target writes its logs (ERR-5) |
+| `[[extension_failures]]` | no, version 2 only | Tenants whose calls the target has been configured to fail in one step (ERR-6). See below |
 
-A relative `path` is taken from the profile's directory. `file` is the only source kind in version 1.
+A relative `path` is taken from the profile's directory. `file` is the only source kind.
 
 ### A worked example
 
@@ -180,13 +181,40 @@ path = ["gateway.log"]
 
 Map a client model to every recorded case you want checked. A case that needs a recorded case with no model mapped to it is `not_verifiable`, except where the case says it leaves that part out (ERR-4 without a streaming model).
 
+### Tenants whose calls fail in a step, version 2
+
+A suite that sees the target from outside cannot make one of its steps fail. You can: configure the target so that, for a tenant made for the occasion, one step that runs before the provider is called always fails. Then declare that tenant in a profile with `profile_version = 2`, and ERR-6 checks that the failure behaves as you declare.
+
+```toml
+[[extension_failures]]
+name = "tenant-step-closed"
+client_credential = "sk-conf-client-step-closed"
+upstream_credentials = ["sk-conf-upstream-step-closed"]
+mode = "closed"
+status = 503
+
+[[extension_failures]]
+name = "tenant-step-open"
+client_credential = "sk-conf-client-step-open"
+upstream_credentials = ["sk-conf-upstream-step-open"]
+mode = "open"
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name`, `client_credential`, `upstream_credentials` | yes | As for a tenant. They differ from every other name and credential in the profile |
+| `mode` | yes | `"closed"`: the failure stops the call. `"open"`: the call goes on as if the step had not run |
+| `status` | no, with `closed` only | The status the client gets, from 400 to 599. `503` when absent |
+
+These tenants are apart from `[[tenants]]`: the preflight and the other cases never use them, so a tenant whose calls always fail does not break the run. A version 1 profile refuses the list. Without it, ERR-6 is `not_applicable`.
+
 ## The observation schema (L2)
 
 A target that wants its records checked writes them, or has an adapter write them, to a JSON Lines file: one JSON object per call, appended when the call ends. The profile names that file as its `record_source`.
 
 | Field | Meaning |
 |---|---|
-| `schema_version` | The integer `1` |
+| `schema_version` | The integer `1` or `2` |
 | `call_id` | The target's own id for the call |
 | `client_request_id` | The `x-request-id` header the client sent, or `null`. Optional |
 | `tenant` | The tenant's name, as in the profile |
@@ -195,12 +223,15 @@ A target that wants its records checked writes them, or has an adapter write the
 | `upstream_attempts` | How many requests the target sent to the provider |
 | `usage` | The normalized counters `input`, `cache_read`, `cache_write`, `output` and `reasoning`, or `null` when the call ended before any usage was known. They are disjoint: `input` excludes cache reads and cache writes, and `output` excludes reasoning |
 | `raw_usage` | The provider's usage block exactly as received, or `null` |
+| `step_failures` | Version 2 only, and required there: a list with one object per step of the call that failed, each holding exactly `mode`, `"closed"` or `"open"`. Empty when no step failed. A version 1 record has no such field |
 
 The reader is strict: a line that does not follow the schema makes the run a setup error at stage `records`, naming the file and the line without quoting it. A last line still being written is left for the next read.
 
 **Finding a call's record.** The suite sends an `x-request-id` header with every call and looks for the record whose `client_request_id` equals it, waiting up to `record_seconds`. Carry that header into your records if you can. When a target's records carry no request id at all, the suite falls back to order: the n-th record of that tenant and model since the case started, for the n-th call. That fallback cannot tell apart calls made at the same time, nor a late record of an earlier case with the same tenant and model.
 
-## The case catalog, version 1
+## The case catalog, version 2
+
+Version 2 is version 1 plus ERR-6.
 
 **Tenant isolation (ISO).** All L1. With a single tenant they are `not_applicable`, and the report says in so many words that isolation was not tested.
 
@@ -235,9 +266,9 @@ The reader is strict: a line that does not follow the schema makes the run a set
 | ERR-3 | L1 | Invalid-request and content-policy errors are not retried |
 | ERR-4 | L1 | A provider that does not answer, or stalls mid-stream, gives the client an error within `provider_timeout_seconds` plus one second |
 | ERR-5 | L2 | A canary token drawn at random for each run and sent inside a prompt appears in none of the target's logs and records. The token is never written to the report |
-| ERR-6 | — | Reserved for the engine's extension-point spec |
+| ERR-6 | L1, L2 | For each tenant of `[[extension_failures]]`: a step that fails closed gives the client the declared status and an OpenAI-shaped error body, and nothing of the call reaches the provider; one that fails open gives 200 and one request at the provider. An ordinary tenant calling at the same time is answered 200. The record names the failure with its mode. `not_applicable` without the list; the L2 half is `not_verifiable` without a record source or with version 1 records |
 
-A case with two levels appears twice in the report, once per level. How each case is judged, in detail, is in the [spec](../docs/specs/001-conformance-suite/spec.md#case-catalog-version-1).
+A case with two levels appears twice in the report, once per level. How each case is judged, in detail, is in the [spec](../docs/specs/001-conformance-suite/spec.md#case-catalog-version-1), and for ERR-6 in the [extension-point spec](../docs/specs/003-extension-points/spec.md#conformance-suite-err-6).
 
 ## The report, version 1
 

@@ -216,7 +216,7 @@ Without a record source, the L2 cases are `not_verifiable`.
 | ERR-3 | Content-policy and invalid-request errors are not retried | L1 |
 | ERR-4 | A provider timeout returns an error within the declared time budget | L1 |
 | ERR-5 | A canary string in the synthetic prompt never appears in the target's logs or records | L2 |
-| ERR-6 | Reserved. Extension-step failures behave as declared; written in the engine's extension-point spec, which defines how a step failure is injected. This spec reserves the id and the profile field | — |
+| ERR-6 | Extension-step failures behave as declared. Written in [spec 003](../003-extension-points/spec.md#conformance-suite-err-6), which defines how a step failure is declared and adds version 2 of the case catalog, the target profile and the observation schema. This spec reserved the id | L1, L2 |
 
 A case counts the attempts of one call by the request's `seed`, which the fake provider logs: every request with that seed is an attempt of that call, whichever of the tenant's credentials it carries. A target that does not forward `seed` makes the count `not_verifiable`. A provider error of a status the corpus holds a recording of is that recording; any other is a synthetic error in the envelope of a recorded one.
 
@@ -260,6 +260,6 @@ How each declared-failure case is judged:
 - The `/v1/messages` and `/v1/responses` client formats.
 - Profiles for third-party gateways, and publishing any result against them.
 - Publishing the package to an index (§1.19).
-- ERR-6 (reserved for the extension-point spec).
+- ERR-6 (written in spec 003, the extension-point spec).
 - A recording of the model list. The `models-list` case exists in the recorder but is not part of the v1 corpus: its response is large, depends on the account, and no case of the catalog uses it.
 - A latency or overhead benchmark (P-8) and cost reconciliation (P-12).
