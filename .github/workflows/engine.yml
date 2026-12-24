@@ -1,11 +1,12 @@
-# The gate of the engine (spec 002, implementation plan steps 2 and 10).
+# The gate of the engine (spec 002, implementation plan steps 2 and 10; spec 003, step 9).
 #
 # It checks the engine's package at the repository root: lint, format, types,
 # and tests with coverage. Then it runs the engine against the conformance suite
 # of spec 001 (Constitution 1.17): the engine started as in production, against
 # the suite's fake provider and recorded corpus only, with synthetic keys; no
-# real provider is called. The suite's summary is printed and its JSON report
-# shown. The suite itself has its own gate, conformance.yml; here it is only
+# real provider is called. There are two runs: the engine without steps, and the
+# engine with a step at every point of a call (spec 003). The suite's summaries
+# are printed and both JSON reports shown. The suite itself has its own gate, conformance.yml; here it is only
 # installed, from its path, for the engine's tests (ADR-018).
 # Actions are pinned by full commit SHA (Constitution 1.19, ADR-016).
 # The workflow reads the repository and nothing else: no secrets, no writes.
@@ -62,8 +63,14 @@ jobs:
           OPENROI_CONFORMANCE_REPORT: ${{ runner.temp }}/conformance-report.json
         run: uv run --locked pytest tests/conformance --no-cov -p no:cacheprovider -s
 
-      - name: Show the conformance report
+      - name: Show the conformance report, without steps
         if: always()
         env:
           REPORT: ${{ runner.temp }}/conformance-report.json
+        run: if [ -f "$REPORT" ]; then cat "$REPORT"; else echo "No report was written."; fi
+
+      - name: Show the conformance report, with steps
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/conformance-report-steps.json
         run: if [ -f "$REPORT" ]; then cat "$REPORT"; else echo "No report was written."; fi

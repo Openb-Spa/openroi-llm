@@ -11,8 +11,14 @@ limit, malformed HTTP; and from the provider, an error body, a stream's error
 event, the content of an answer and of an embedding, a compressed answer, a stream
 that breaks. Calls end every way they can: ``ok``, ``error`` of each kind, a
 timeout, ``client_disconnect`` and ``cancelled`` at the stop. The canary must
-reach no log line and no event, in either event format, and no credential may
+reach no log line and no event, in any event format, and no credential may
 either.
+
+With steps (spec 003), the same calls run through the steps of
+``tests/canary_steps.py``, named in the configuration at every point: they put
+the canary in the scope, raise it, and return it where no such value is allowed.
+Two more calls make a step fail closed and refuse: the errors the client gets
+hold no canary either.
 """
 
 import asyncio
@@ -26,6 +32,7 @@ import httpx
 import pytest
 
 from openroi_llm.logging import CAPPED_LOGGERS
+from tests.canary_steps import CANARY
 from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk, response_bytes
 from tests.server.support import (
     CLIENT_KEYS,
@@ -39,7 +46,15 @@ from tests.server.support import (
     write_config,
 )
 
-CANARY = "sk-conf-canary-run-6b2e"
+STEPS = "tests.canary_steps"
+LEAKING = [f"{STEPS}:RAISES", f"{STEPS}:RETURNS"]
+CONFIGURED_STEPS = {
+    "before_call": [f"{STEPS}:IN_SCOPE", *LEAKING, f"{STEPS}:ON_DEMAND"],
+    "deployment_chosen": LEAKING,
+    "after_call": LEAKING,
+    "stream": LEAKING,
+    "call_end": LEAKING,
+}
 AUTH = {"authorization": f"Bearer {CLIENT_KEYS['acme']}"}
 TEXT = json.dumps(CANARY)[1:-1].encode()
 ERROR = b'{"error":{"message":"' + TEXT + b'","type":"' + TEXT + b'","code":"overloaded"}}'
@@ -96,6 +111,14 @@ def body(model: str, **extra: object) -> dict[str, object]:
     }
 
 
+async def calls_that_end_in_a_step(client: httpx.AsyncClient) -> list[httpx.Response]:
+    """A closed failure and a refusal of ``before_call``: the body's ``seed`` asks for each."""
+    return [
+        await client.post("/v1/chat/completions", json=body("plain", seed=seed), headers=AUTH)
+        for seed in (1, 2)
+    ]
+
+
 async def calls(client: httpx.AsyncClient, port: int) -> None:
     headers = {
         **AUTH,
@@ -132,13 +155,22 @@ async def calls(client: httpx.AsyncClient, port: int) -> None:
     await raw_exchange(port, f"{CANARY}\r\n\r\n".encode())
 
 
-@pytest.mark.parametrize("event_format", ["event", "observation-v1"])
+@pytest.mark.parametrize(
+    ("event_format", "steps"),
+    [
+        ("event", False),
+        ("observation-v1", False),
+        ("event", True),
+        ("observation-v2", True),
+    ],
+)
 def test_the_canary_reaches_no_log_line_and_no_event(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_format: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event_format: str, steps: bool
 ) -> None:
     environ(monkeypatch)
     known = {*CAPPED_LOGGERS, *logging.root.manager.loggerDict, ""}
     levels = {name: logging.getLogger(name).level for name in known}
+    ended_in_a_step: list[httpx.Response] = []
 
     async def scenario() -> None:
         async with LocalServer(provider) as upstream:
@@ -150,12 +182,15 @@ def test_the_canary_reaches_no_log_line_and_no_event(
                 max_body_bytes=4096,
                 level="DEBUG",
                 event_format=event_format,
+                steps=CONFIGURED_STEPS if steps else None,
             )
             async with running(config, grace=0) as engine:  # cancels "hang" before its timeout
                 for name in {*known, *logging.root.manager.loggerDict}:
                     logging.getLogger(name).setLevel(logging.DEBUG)
                 client = httpx.AsyncClient(base_url=engine.url, timeout=10)
                 await calls(client, engine.port)
+                if steps:
+                    ended_in_a_step.extend(await calls_that_end_in_a_step(client))
                 in_flight = asyncio.create_task(
                     client.post(
                         "/v1/chat/completions", json=body("hang", stream=True), headers=AUTH
@@ -192,3 +227,36 @@ def test_the_canary_reaches_no_log_line_and_no_event(
         "cancelled",
     }
     assert lines[-1]["event"] == "engine_stopped"
+    if not steps:
+        return
+
+    # The steps ran and failed in every way, and what they held is nowhere.
+    failed, refused = ended_in_a_step
+    assert (failed.status_code, failed.json()["error"]["code"]) == (503, "step_failed")
+    assert (refused.status_code, refused.json()["error"]["step_code"]) == (403, "blocked")
+    assert CANARY not in failed.text + refused.text
+    call_lines = [line for line in lines if line["event"] == "call"]
+    seen = {
+        (entry["step"].split("[")[0], entry["result"])
+        for line in call_lines
+        for entry in line["steps"]
+    }
+    assert seen >= {
+        ("before_call", "raised"),
+        ("before_call", "invalid_value"),
+        ("before_call", "refused"),
+        ("deployment_chosen", "raised"),
+        ("deployment_chosen", "invalid_value"),
+        ("after_call", "raised"),
+        ("after_call", "wrong_type"),
+        ("stream", "raised"),
+        ("stream", "invalid_value"),
+        ("call_end", "raised"),
+        ("call_end", "wrong_type"),
+    }
+    assert [line["failed_step"] for line in call_lines if line["failed_step"]] == ["before_call[3]"]
+    if event_format == "observation-v2":
+        modes = [
+            failure["mode"] for record in events(tmp_path) for failure in record["step_failures"]
+        ]
+        assert {"open", "closed"} == set(modes)
