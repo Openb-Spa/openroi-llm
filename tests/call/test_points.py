@@ -24,9 +24,9 @@ from openroi_llm.core.steps import (
     Replace,
     ReplaceEvents,
     StepEntry,
-    ready_step,
 )
 from openroi_llm.usage.counters import Counters
+from tests.call.samples import Behaviour, Sample, at, chains, doing
 from tests.call.support import (
     CANARY,
     UPSTREAM_KEYS,
@@ -43,7 +43,6 @@ from tests.call.test_stub import CONTENT, DONE, FINISH, USAGE_ONLY, plain, strea
 from tests.logging.support import captured_logs
 from tests.providers.server import LocalServer, Received
 
-Behaviour = Callable[..., Awaitable[object]]
 Handler = Callable[[Received, asyncio.StreamWriter], Awaitable[None]]
 
 SHORT = 0.05
@@ -59,56 +58,6 @@ ANSWER_BYTES = json.dumps(ANSWER, indent=1).encode()
 COUNTERS = Counters(input=9, cache_read=0, cache_write=0, output=3, reasoning=0)
 POINTS: tuple[Point, ...] = ("before_call", "deployment_chosen", "after_call")
 BEFORE_THE_PROVIDER = ("before_call", "deployment_chosen")
-
-
-async def passes(*_: object) -> object:
-    return Pass()
-
-
-class Sample:
-    """A step with the three methods. Each does what the test gives it, and passes otherwise."""
-
-    def __init__(self, mode: str = "closed", budget: float = 1.0, **behaviours: Behaviour) -> None:
-        self.failure_mode = mode
-        self.budget_seconds = budget
-        self.behaviours = dict(behaviours)
-        self.seen: list[tuple[object, ...]] = []
-
-    async def _do(self, method: str, *arguments: object) -> object:
-        self.seen.append((method, *arguments))
-        return await self.behaviours.get(method, passes)(*arguments)
-
-    async def before_call(self, call: CallView, body: dict[str, object]) -> object:
-        return await self._do("before_call", call, body)
-
-    async def deployment_chosen(self, call: CallView, deployment: DeploymentView) -> object:
-        return await self._do("deployment_chosen", call, deployment)
-
-    async def after_call(
-        self, call: CallView, body: dict[str, object], usage: Counters | None
-    ) -> object:
-        return await self._do("after_call", call, body, usage)
-
-
-def doing(point: str, behaviour: Behaviour, mode: str = "closed", budget: float = 1.0) -> Sample:
-    step = Sample(mode, budget)
-    step.behaviours[point] = behaviour
-    return step
-
-
-def chains(**by_point: list[Sample]) -> ReadyChains:
-    ready = {
-        point: tuple(
-            ready_step(step, point, position, f"steps.{point}[{position}]")  # type: ignore[arg-type]
-            for position, step in enumerate(steps)
-        )
-        for point, steps in by_point.items()
-    }
-    return ReadyChains(**ready)
-
-
-def at(point: str, *steps: Sample) -> ReadyChains:
-    return chains(**{point: list(steps)})
 
 
 async def _go(

@@ -23,7 +23,8 @@ sends. A body a ``before_call`` step returns passes the checks the client's
 body passed, and destinations still come from the configuration only
 (Constitution §1.10). A provider's plain 2xx answer goes through the
 ``after_call`` steps after its usage is read, so no step changes what the event
-records.
+records. On a stream, the ``stream`` steps see each content event as it
+arrives, and what they add at its end goes before the usage and ``[DONE]``.
 """
 
 import asyncio
@@ -68,6 +69,8 @@ from openroi_llm.core.steps import (
     run_before_call,
     run_credentials,
     run_deployment_chosen,
+    run_stream_end,
+    run_stream_event,
 )
 from openroi_llm.core.tenant import TenantContext
 from openroi_llm.logging import log_call, log_internal_error, log_refused
@@ -88,7 +91,7 @@ from openroi_llm.usage.sse import (
     EventInfo,
     SseEventTooLarge,
     SseSplitter,
-    classify,
+    parse,
 )
 
 CALL_ID_HEADER: Final = "x-openroi-llm-call-id"
@@ -325,6 +328,37 @@ def _accept_request(engine: Engine, model: str, stream: bool) -> Accept:
 def _accept_answer(body: dict[str, object]) -> bool:
     """The check on a body an ``after_call`` step returned: it can be written."""
     return _written(body) is not None
+
+
+def _accept_event(max_event_bytes: int) -> Accept:
+    """The checks on an object a ``stream`` step returned.
+
+    Written as an event, it is at most ``max_event_bytes``, the bound on an event
+    of the provider's. An object with an ``error`` member and no ``choices`` is
+    what a client reads as an error, and only the engine writes errors.
+    """
+
+    def accept(event: dict[str, object]) -> bool:
+        if "error" in event and "choices" not in event:
+            return False
+        written = _written(event)
+        return written is not None and len(written) + len(_EVENT_FRAME) <= max_event_bytes
+
+    return accept
+
+
+_EVENT_FRAME: Final = b"data: \n\n"
+
+
+def _as_event(data: dict[str, object]) -> bytes:
+    """``data`` as one server-sent event: ``data: {...}`` and a blank line."""
+    written = _written(data)
+    assert written is not None, "an object a step returned was checked when it was returned"
+    return b"data: " + written + b"\n\n"
+
+
+class _UnseenEventError(Exception):
+    """An event's data is not a JSON object: the ``stream`` steps cannot see it."""
 
 
 def _is_event_stream(content_type: str | None) -> bool:
@@ -610,7 +644,7 @@ async def _serve(
         if not 200 <= response.status <= 299:
             await _relay_error(answer, response)
         elif stream and response.status == 200 and _is_event_stream(response.content_type):
-            await _relay_stream(engine, answer, state, endpoint, response, wants_usage)
+            await _relay_stream(engine, answer, state, endpoint, response, wants_usage, view)
         else:
             await _relay_body(engine, answer, state, endpoint, response, view)
 
@@ -731,58 +765,108 @@ async def _relay_stream(
     endpoint: Endpoint,
     response: UpstreamResponse,
     wants_usage: bool,
+    view: CallView,
 ) -> None:
-    """A provider's 200 ``text/event-stream``: each event relayed as it arrives."""
+    """A provider's 200 ``text/event-stream``: each event relayed as it arrives.
+
+    Without ``stream`` steps, the client gets the provider's bytes, less the two
+    exceptions of spec 002. With steps, each event whose data is a JSON object
+    goes through them first, and is relayed as its own bytes when every step
+    passed. The usage-only event is kept for the end, which is ``[DONE]`` or the
+    provider closing the stream: what ``stream_end`` returns, then the usage if
+    the client asked for it, then ``[DONE]``, and nothing after it. An event the
+    steps cannot read is a stream that broke, and so are bytes without an end.
+    """
+    steps = engine.chains.stream
+    accept = _accept_event(engine.max_event_bytes)
     splitter = SseSplitter(engine.max_event_bytes)
     usage = StreamUsage()
     seen_done = False
+    kept_usage: list[bytes] = []
     content_type = _provider_header(response.content_type)
     await answer.start(200, *([] if content_type is None else [("content-type", content_type)]))
 
-    async def relay(event: bytes) -> EventInfo:
+    async def end_with_steps() -> None:
+        for added in await run_stream_end(steps, view, state.steps, accept):
+            await answer.send(_as_event(added))
+        for kept in kept_usage:
+            await answer.send(kept)
+
+    async def relay(event: bytes) -> EventInfo | None:
+        """Relay ``event``. A provider's error event is returned: the stream ends with it."""
         nonlocal seen_done
-        info = classify(event)
+        parsed = parse(event)
+        info = parsed.info
         usage.observe(info)
-        if info.kind == "provider_error" or (info.kind == "usage_only" and not wants_usage):
+        if steps and seen_done:
+            return None
+        if info.kind == "provider_error":
             return info
+        if info.kind == "usage_only":
+            if wants_usage and steps:
+                kept_usage.append(event)
+            elif wants_usage:
+                await answer.send(event)
+            return None
         if info.kind == "done":
+            if steps:
+                await end_with_steps()
             seen_done = True
+        elif steps and parsed.has_data:
+            if parsed.data is None:
+                raise _UnseenEventError
+            replaced = await run_stream_event(steps, view, parsed.data, state.steps, accept)
+            if replaced is not None:
+                for new in replaced:
+                    await answer.send(_as_event(new))
+                return None
         await answer.send(event)
-        return info
+        return None
 
     broken = False
     provider_error: EventInfo | None = None
+    error: EngineError | None = None
     trailing = b""
     try:
         async with contextlib.aclosing(response.body()) as body:
             async for part in body:
                 for event in splitter.feed(part):
-                    info = await relay(event)
-                    if info.kind == "provider_error":
-                        provider_error = info
+                    provider_error = await relay(event)
+                    if provider_error is not None:
                         break
                 if provider_error is not None:
                     break
         if provider_error is None:
             end = splitter.end()
             for event in end.events:
-                info = await relay(event)
-                if info.kind == "provider_error":
-                    provider_error = info
+                provider_error = await relay(event)
+                if provider_error is not None:
                     break
-            trailing = end.trailing if provider_error is None else b""
-    except (UpstreamBodyTimeoutError, UpstreamBodyBrokenError, SseEventTooLarge):
+            if provider_error is None and not steps:
+                trailing = end.trailing
+            elif provider_error is None and not seen_done:
+                await end_with_steps()
+    except (UpstreamBodyTimeoutError, UpstreamBodyBrokenError, SseEventTooLarge, _UnseenEventError):
         broken = True
+    except StepRefused as refusal:
+        error = step_refused(refusal.status, refusal.code)
+    except StepFailure as failure:
+        state.failed_step = failure.step
+        state.step_failure = failure.reason
+        error = engine_error("step_failed")
     finally:
         state.usage = read_usage(usage.raw_usage, endpoint)
+    if error is not None:  # a step ended the stream: what it or another held is never sent
+        state.error_code = error
+        state.outcome = "error"
+        await answer.end(error.stream_event())
+        return
     if provider_error is not None:
         error = upstream_stream_error(
             upstream_code=provider_error.error_code, upstream_type=provider_error.error_type
         )
     elif broken and not seen_done:
         error = upstream_stream_error()
-    else:
-        error = None
     if error is not None:
         state.error_code = error
         state.outcome = "upstream_stream_error"
