@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from openroi_llm.core.event import serialize
+from openroi_llm.core.steps import StepEntry
 from openroi_llm.core.tenant import TenantContext
 from openroi_llm.logging import (
     CAPPED_LOGGERS,
@@ -60,6 +61,8 @@ def test_a_call_line_holds_exactly_the_fields_the_spec_lists(tmp_path: Path) -> 
         "error_code": None,
         "failed_step": None,
         "step_failure": None,
+        "steps": [],
+        "step_seconds": {},
         "upstream_status": 200,
         "duration_ms": 2000,
         "upstream_headers_ms": 250,
@@ -74,6 +77,8 @@ def test_a_call_whose_credentials_step_failed_names_the_reason(tmp_path: Path) -
         status=503,
         error_code="step_failed",
         failed_step="credentials",
+        steps=(StepEntry("credentials", "closed", "over_budget", 1, None),),
+        step_seconds={"authenticate": 0.00002, "credentials": 2.000135},
         model=None,
         deployment=None,
         upstream_attempts=0,
@@ -86,6 +91,16 @@ def test_a_call_whose_credentials_step_failed_names_the_reason(tmp_path: Path) -
         log_call(event, step_failure="over_budget")
     [record] = logs.events("call")
     assert (record["failed_step"], record["step_failure"]) == ("credentials", "over_budget")
+    assert record["steps"] == [
+        {
+            "step": "credentials",
+            "mode": "closed",
+            "result": "over_budget",
+            "count": 1,
+            "step_code": None,
+        }
+    ]
+    assert record["step_seconds"] == {"authenticate": 0.00002, "credentials": 2.000135}
     assert record["deployment"] is None
     assert record["upstream_headers_ms"] is None
     with pytest.raises(LogFieldError):
@@ -94,6 +109,57 @@ def test_a_call_whose_credentials_step_failed_names_the_reason(tmp_path: Path) -
         log_call(event, step_failure="slow")  # type: ignore[arg-type]
     with pytest.raises(LogFieldError):
         log_call({"call_id": CALL_ID})  # type: ignore[arg-type]
+
+
+def test_a_call_line_holds_what_the_steps_did_as_the_event_does(tmp_path: Path) -> None:
+    event = make(
+        outcome="error",
+        error_code="step_failed",
+        failed_step="stream[1]",
+        steps=(
+            StepEntry("before_call[0]", "open", "raised", 1, None),
+            StepEntry("stream[0]", "open", "replaced", 41, None),
+            StepEntry("stream[1]", "closed", "invalid_value", 1, None),
+        ),
+        step_seconds={"authenticate": 0.000021, "before_call": 0.000412, "stream": 0.25},
+    )
+    refused = make(
+        outcome="error",
+        status=429,
+        error_code="step_refused",
+        stream=False,
+        upstream_attempts=0,
+        upstream_status=None,
+        upstream_headers_at=None,
+        usage=None,
+        raw_usage=None,
+        steps=(StepEntry("before_call[2]", "open", "refused", 1, "quota_exceeded"),),
+    )
+
+    with captured_logs(tmp_path) as logs:
+        log_call(event, step_failure="invalid_value")
+        log_call(refused)
+
+    first, second = logs.events("call")
+    written = json.loads(serialize(event, "event") or b"")
+    assert first["steps"] == written["steps"]
+    assert first["step_seconds"] == written["step_seconds"]
+    assert (first["failed_step"], first["step_failure"]) == ("stream[1]", "invalid_value")
+    assert (first["status"], first["outcome"], first["error_code"]) == (200, "error", "step_failed")
+    assert second["steps"] == [
+        {
+            "step": "before_call[2]",
+            "mode": "open",
+            "result": "refused",
+            "count": 1,
+            "step_code": "quota_exceeded",
+        }
+    ]
+    assert (second["status"], second["error_code"], second["failed_step"]) == (
+        429,
+        "step_refused",
+        None,
+    )
 
 
 def test_a_refused_request_leaves_one_line_without_a_tenant(tmp_path: Path) -> None:
@@ -149,6 +215,15 @@ def test_a_refusal_with_a_value_its_field_does_not_take_is_refused(
         log_refused(**values)
     assert CANARY not in str(caught.value)
     assert logs.text() == ""
+
+
+@pytest.mark.parametrize("event_format", ["event", "observation-v1", "observation-v2"])
+def test_the_start_line_names_any_format_of_the_sink(tmp_path: Path, event_format: str) -> None:
+    with captured_logs(tmp_path) as logs:
+        log_engine_started(tenants=1, models=1, event_format=event_format)  # type: ignore[arg-type]
+
+    (started,) = logs.events("engine_started")
+    assert started["event_format"] == event_format
 
 
 def test_the_engines_own_lines(tmp_path: Path) -> None:

@@ -429,11 +429,24 @@ def test_a_count_must_be_a_positive_whole_number(
     refused(tmp_path, document, f"openroi_llm.{section}.{key}", "greater than 0")
 
 
-@pytest.mark.parametrize("value", ["json", "Event", "observation-v2", 1, None])
+@pytest.mark.parametrize("value", ["event", "observation-v1", "observation-v2"])
+def test_every_format_of_the_sink_is_accepted(tmp_path: Path, value: str) -> None:
+    document = base()
+    document["openroi_llm"]["events"]["format"] = value
+
+    assert load(tmp_path, document).events.format == value
+
+
+@pytest.mark.parametrize("value", ["json", "Event", "observation-v3", "observation", 1, None])
 def test_events_format(tmp_path: Path, value: object) -> None:
     document = base()
     document["openroi_llm"]["events"]["format"] = value
-    refused(tmp_path, document, "openroi_llm.events.format", "event or observation-v1")
+    refused(
+        tmp_path,
+        document,
+        "openroi_llm.events.format",
+        "must be event, observation-v1 or observation-v2",
+    )
 
 
 @pytest.mark.parametrize("value", ["info", "TRACE", "", 20, None])

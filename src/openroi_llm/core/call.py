@@ -23,7 +23,7 @@ import re
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final, Literal, NoReturn, Protocol
+from typing import Final, NoReturn, Protocol
 
 from openroi_llm.core.errors import (
     EngineError,
@@ -47,6 +47,7 @@ from openroi_llm.core.steps import (
     ReadySteps,
     Route,
     StepFailure,
+    StepsRecord,
     run_authenticate,
     run_credentials,
 )
@@ -166,8 +167,9 @@ class _State:
     status: int | None = None
     ended: bool = False
     error_code: EngineError | None = None
-    failed_step: Literal["credentials"] | None = None
+    failed_step: str | None = None
     step_failure: FailureReason | None = None
+    steps: StepsRecord = field(default_factory=StepsRecord)
     upstream_attempts: int = 0
     upstream_status: int | None = None
     upstream_headers_at: datetime | None = None
@@ -287,7 +289,7 @@ async def handle_call(engine: Engine, request: ClientRequest, responder: Respond
     failure: FailureReason | None = None
     tenant: TenantContext | None = None
     try:
-        tenant = await run_authenticate(engine.steps, credential, route)
+        tenant = await run_authenticate(engine.steps, credential, route, state.steps)
     except StepFailure as error:
         failure = error.reason
     if failure is not None:
@@ -420,6 +422,8 @@ def _event(
         status=state.status,
         error_code=code,
         failed_step=state.failed_step if code == "step_failed" else None,
+        steps=state.steps.entries(),
+        step_seconds=state.steps.seconds(),
         upstream_attempts=state.upstream_attempts,
         upstream_status=state.upstream_status,
         upstream_headers_at=state.upstream_headers_at,
@@ -483,7 +487,7 @@ async def _serve(
     state.upstream = upstream
     endpoint: Endpoint = "embeddings" if route == "embeddings" else "chat.completions"
     try:
-        credential = await run_credentials(engine.steps, tenant, upstream.deployment)
+        credential = await run_credentials(engine.steps, tenant, upstream.deployment, state.steps)
     except StepFailure as error:
         state.failed_step = "credentials"
         state.step_failure = error.reason

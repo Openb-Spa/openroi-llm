@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
-from openroi_llm.core.event import CallEvent, EventFormat, serialize
+from openroi_llm.core.event import EVENT_FORMATS, CallEvent, EventFormat, serialize
 from openroi_llm.logging import (
     log_event_not_written,
     log_sink_drain_timeout,
@@ -39,7 +39,7 @@ FILE_MODE: Final = 0o600
 """The permissions of an event file the sink creates (POSIX); an existing file keeps its own."""
 
 _OPEN_FLAGS: Final = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-_EVENT_FORMATS: Final[tuple[EventFormat, ...]] = ("event", "observation-v1")
+_EVENT_FORMATS: Final[tuple[EventFormat, ...]] = EVENT_FORMATS
 
 Writer = Callable[[int, bytes | memoryview], int]
 """How a line reaches the file: ``os.write``, replaced only by tests."""
@@ -93,7 +93,7 @@ class JsonLinesSink:
         write: Writer = os.write,
     ) -> None:
         if event_format not in _EVENT_FORMATS:
-            raise ValueError("event_format must be event or observation-v1")
+            raise ValueError("event_format must be event, observation-v1 or observation-v2")
         if type(queue_size) is not int or queue_size < 1:
             raise ValueError("queue_size must be a whole number greater than 0")
         if not drain_timeout > 0:

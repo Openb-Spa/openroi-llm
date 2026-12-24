@@ -37,6 +37,7 @@ from openroi_llm.config.model import (
     StepsConfig,
     Tenant,
 )
+from openroi_llm.core.event import EVENT_FORMATS
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import STEP_REFERENCE
 from openroi_llm.core.tenant import is_tenant_name
@@ -52,7 +53,7 @@ _PROVIDER_PREFIX = "openai/"
 _ENV_PREFIX = "os.environ/"
 _ANY_MODEL = "*"
 
-_EVENT_FORMATS: tuple[EventFormat, ...] = ("event", "observation-v1")
+_EVENT_FORMATS: tuple[EventFormat, ...] = EVENT_FORMATS
 _LOG_LEVELS: tuple[LogLevel, ...] = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 _LITELLM_SECTIONS = frozenset({"router_settings", "litellm_settings", "general_settings"})
 
@@ -431,7 +432,7 @@ class _Reader:
         fields = self._mapping(value, where, required=("path", "format"), optional=("queue_size",))
         event_format = fields["format"]
         if event_format not in _EVENT_FORMATS:
-            self._fail(f"{where}.format", "must be event or observation-v1")
+            self._fail(f"{where}.format", "must be event, observation-v1 or observation-v2")
         return EventsConfig(
             path=self._path(fields["path"], f"{where}.path"),
             format=event_format,
