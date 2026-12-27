@@ -1,6 +1,6 @@
 # Implementation plan — 003 Extension points
 
-**Status:** Approved by the General Manager on 2026-12-20. No source code is written before this plan is committed (PAD §6).
+**Status:** Closed on 2026-12-26: steps 0 to 10 are done. Approved by the General Manager on 2026-12-20. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-20.
 

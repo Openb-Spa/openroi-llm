@@ -4,12 +4,12 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**The Constitution is in force, the conformance suite exists, and the engine's first slice runs.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, writes one event per call, and passes the conformance suite in CI (spec 002).
+**The Constitution is in force, the conformance suite exists, and the engine runs with its extension points.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, runs operator steps at five points of a call with declared failure modes and time budgets, writes one event per call, and passes the conformance suite in CI, without steps and with them (specs 002 and 003).
 
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
-- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts spec 002 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
+- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts specs 002 and 003 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
 - [`conformance/README.md`](conformance/README.md): the conformance suite, a separate package that checks tenant isolation, usage counting and declared failures of any OpenAI-compatible gateway. How to run it and how to write a target profile.
-- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, and spec 002, the OpenAI-format pass-through engine, are **Closed**.
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, and spec 003, the extension points, are **Closed**.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
 ## Goals
@@ -190,7 +190,7 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
 
 ### Known limits
 
-The spec's [open items](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec) list them. In short:
+The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec), [spec 003](docs/specs/003-extension-points/spec.md#open-items-after-this-spec)) list them. In short:
 
 - **No retries or fallbacks.** Each call sends at most one request to the provider.
 - **No configuration reload.** The file is read once, at start.
@@ -200,7 +200,7 @@ The spec's [open items](docs/specs/002-openai-passthrough/spec.md#open-items-aft
 
 ## How work happens
 
-Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001 and 002 are closed.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002 and 003 are closed.
 
 ## License
 
