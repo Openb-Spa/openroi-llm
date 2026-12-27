@@ -66,6 +66,7 @@ from openroi_llm_conformance.target_logs import LogSource
 # The recorded case the preflight uses. Every profile must map a model to it.
 PREFLIGHT_CASE = "chat-basic"
 PREFLIGHT_SEED = 1000
+PREFLIGHT_SHARED_SEED = 1050
 
 SINGLE_TENANT_REASON = "the profile declares a single tenant; isolation was not tested"
 
@@ -234,6 +235,8 @@ def _model_table(profile: Profile, recordings: Path) -> tuple[dict[str, Route], 
                 "the preflight uses it",
             )
         )
+    if profile.shared_model is not None:
+        table[profile.shared_model.upstream_model] = corpus[PREFLIGHT_CASE]
     return table, corpus
 
 
@@ -326,6 +329,69 @@ def _preflight(
                 "mapping",
                 evidence(),
             )
+    shared = profile.shared_model
+    if shared is not None:
+        for index, tenant in enumerate(profile.tenants):
+            before = len(provider.requests)
+            body = build_body(recorded, shared.client_model, catalog)
+            assert body is not None
+            body["seed"] = PREFLIGHT_SHARED_SEED + index
+            try:
+                response = client.post(
+                    profile.target_base_url + recorded.endpoint,
+                    json=body,
+                    headers={"authorization": "Bearer " + tenant.client_credential},
+                )
+            except httpx.TransportError as error:
+                return Preflight(
+                    "fail",
+                    f"the target did not answer at its base URL ({type(error).__name__}); "
+                    "check target.base_url and that the target is running",
+                    evidence(before),
+                )
+            statuses.append(response.status_code)
+            arrived = provider.requests[before:]
+            carried = _injected_owners_in(arrived)
+            if response.status_code != 200:
+                if carried:
+                    owners = ", ".join(carried)
+                    return Preflight(
+                        "fail",
+                        f"the call of tenant {tenant.name} to the shared model "
+                        f"{shared.client_model} was answered with status {response.status_code} "
+                        f"and carried an injected key ({owners}) from an earlier run; restart the "
+                        "target before running the suite",
+                        evidence(before),
+                    )
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} to the shared model {shared.client_model} "
+                    f"was answered with status {response.status_code}, not 200; check the shared "
+                    "model mapping and credential",
+                    evidence(before),
+                )
+            if not any(
+                record.credential == shared.upstream_credential
+                and record.model == shared.upstream_model
+                for record in arrived
+            ):
+                if carried:
+                    owners = ", ".join(carried)
+                    return Preflight(
+                        "fail",
+                        f"the call of tenant {tenant.name} to the shared model "
+                        f"{shared.client_model} reached the fake provider with an injected key "
+                        f"({owners}) from an earlier run instead of the declared shared upstream "
+                        "credential; restart the target before running the suite",
+                        evidence(before),
+                    )
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} to the shared model {shared.client_model} "
+                    "did not reach the fake provider with the declared shared upstream credential "
+                    "and upstream model; check [shared_model] and the target's configuration",
+                    evidence(before),
+                )
     return Preflight("pass")
 
 
@@ -491,6 +557,10 @@ def run_suite(
                 report.recovery_waited_seconds = shared.recovery.waited_seconds
                 # After a record source error the target was not judged: no verdicts.
                 report.cases = [] if collector.record_error else collector.ordered_entries()
+                report.sharing_tested = profile.shared_model is not None and any(
+                    entry.id == "ISO-8" and entry.result in ("pass", "fail")
+                    for entry in report.cases
+                )
     except _Setup as setup:
         report.setup_error = setup.error
     finally:

@@ -47,6 +47,7 @@ def _run(
     *,
     tenants: int = 2,
     case_modules: list[Path] | None = None,
+    only_cases: list[str] | None = None,
     profile_text: str | None = None,
 ) -> _Run:
     result = _Run()
@@ -64,7 +65,9 @@ def _run(
         report_path=report_path,
         case_modules=case_modules,
         # These tests are about the runner. One case of the catalog is enough for them.
-        only_cases=None if case_modules else ["ISO-4"],
+        only_cases=(
+            only_cases if only_cases is not None else (None if case_modules else ["ISO-4"])
+        ),
         out=out,
         allow_ephemeral_ports=True,
         on_started=started,
@@ -598,6 +601,72 @@ def test_a_second_run_on_a_target_that_kept_a_body_key_reports_carry_over(tmp_pa
         assert isinstance(r2_notes, list)
         assert CARRY_OVER_NOTE in r2_notes
         assert CARRY_OVER_NOTE in out_r2.getvalue()
+
+
+def test_preflight_ends_as_setup_error_when_shared_model_arrives_with_another_credential(
+    tmp_path: Path,
+) -> None:
+    """When a tenant's call to [shared_model] uses another credential, preflight stops the run."""
+    models_with_wrong_shared = dict(toy_setup.MODELS)
+    # Serving conformance/shared-chat as an ordinary per-tenant model makes each tenant send
+    # its own upstream credential instead of sk-conf-upstream-shared.
+    models_with_wrong_shared[toy_setup.SHARED_CLIENT_MODEL] = "chat-basic"
+    with toy_setup.toy(models=models_with_wrong_shared) as gateway:
+        text = toy_setup.profile_text(
+            gateway.url,
+            version=3,
+            shared_model=(
+                toy_setup.SHARED_CLIENT_MODEL,
+                toy_setup.SHARED_UPSTREAM_CREDENTIAL,
+            ),
+        )
+        run = _run(tmp_path, gateway, profile_text=text)
+
+    reason = _setup_error(run, "preflight")
+    assert "to the shared model conformance/shared-chat" in reason
+    assert "did not reach the fake provider with the declared shared upstream credential" in reason
+
+
+def test_preflight_ends_as_setup_error_when_shared_model_is_not_configured(
+    tmp_path: Path,
+) -> None:
+    with toy_setup.toy() as gateway:
+        text = toy_setup.profile_text(
+            gateway.url,
+            version=3,
+            shared_model=(
+                toy_setup.SHARED_CLIENT_MODEL,
+                toy_setup.SHARED_UPSTREAM_CREDENTIAL,
+            ),
+        )
+        run = _run(tmp_path, gateway, profile_text=text)
+
+    reason = _setup_error(run, "preflight")
+    assert "to the shared model conformance/shared-chat was answered with status 404" in reason
+
+
+def test_preflight_supports_a_shared_model_with_a_custom_upstream_name(tmp_path: Path) -> None:
+    shared_models = {
+        toy_setup.SHARED_CLIENT_MODEL: (
+            "provider-shared-chat",
+            toy_setup.SHARED_UPSTREAM_CREDENTIAL,
+        )
+    }
+    with toy_setup.toy(shared_models=shared_models) as gateway:
+        text = toy_setup.profile_text(
+            gateway.url,
+            version=3,
+            shared_model=(
+                toy_setup.SHARED_CLIENT_MODEL,
+                toy_setup.SHARED_UPSTREAM_CREDENTIAL,
+                "provider-shared-chat",
+            ),
+        )
+        run = _run(tmp_path, gateway, only_cases=["ISO-8"], profile_text=text)
+
+    assert run.report.setup_error is None
+    assert run.report.preflight.result == "pass"
+    assert run.report.sharing_tested is True
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

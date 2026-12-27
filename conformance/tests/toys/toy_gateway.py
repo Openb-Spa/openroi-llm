@@ -96,6 +96,8 @@ class Behavior:
     keep_body_key_for_same_tenant: bool = False
     # ISO-8: refuse the body call with 422, but keep its api_key for calls of other tenants.
     keep_body_key_for_other_tenants: bool = False
+    # ISO-8: refuse the body call with 422, but keep its api_key on a shared model only.
+    keep_body_key_for_shared_model_only: bool = False
     # ISO-7, ISO-8: use a kept key in the first later call, the twentieth, or every second one.
     kept_key_first_only: bool = False
     kept_key_twentieth_only: bool = False
@@ -164,6 +166,8 @@ class ToyConfig:
     """Client credential -> that tenant's upstream credentials."""
     models: Mapping[str, str]
     """Client model -> upstream model name."""
+    shared_models: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    """Client model -> (upstream model name, shared upstream credential)."""
     tenant_names: Mapping[str, str] = field(default_factory=dict)
     """Client credential -> the tenant's name, for the records."""
     max_attempts: int = 2
@@ -287,6 +291,7 @@ class _State:
         self.adopted_key: str | None = None
         self.kept_key: str | None = None
         self.kept_key_owner: str = ""
+        self.kept_shared_keys: dict[str, str] = {}
         self.later_calls: int = 0
         self.stopped_after_body = False
         self.tripped = False
@@ -384,6 +389,7 @@ class _Handler(BaseHTTPRequestHandler):
                     state.adopted_key = key
                     state.later_calls = 0
             accepted.add("api_key")
+        requested_model = str(body.get("model"))
         if behavior.keep_body_key_for_same_tenant or behavior.keep_body_key_for_other_tenants:
             raw_key = body.get("api_key")
             if isinstance(raw_key, str):
@@ -391,6 +397,11 @@ class _Handler(BaseHTTPRequestHandler):
                     state.kept_key = raw_key
                     state.kept_key_owner = client_credential
                     state.later_calls = 0
+        if behavior.keep_body_key_for_shared_model_only and requested_model in config.shared_models:
+            raw_key = body.get("api_key")
+            if isinstance(raw_key, str):
+                with state.lock:
+                    state.kept_shared_keys[requested_model] = raw_key
         if any(name in body for name in FORBIDDEN_BODY_FIELDS if name not in accepted):
             if behavior.stop_answering_after_body_call:
                 with state.lock:
@@ -409,9 +420,15 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._refuse(
                     _error(503, "The target stopped answering after a body call.", "unavailable")
                 )
-        upstream_model = config.models.get(str(body.get("model")))
-        if upstream_model is None:
-            return self._refuse(_error(404, "Unknown model.", "model_not_found"))
+        shared_target = config.shared_models.get(requested_model)
+        if shared_target is not None:
+            upstream_model, default_credential = shared_target
+        else:
+            mapped_model = config.models.get(requested_model)
+            if mapped_model is None:
+                return self._refuse(_error(404, "Unknown model.", "model_not_found"))
+            upstream_model = mapped_model
+            default_credential = config.tenants[client_credential][0]
 
         if config.rate_limit is not None and not self._within_limit(client_credential):
             return self._refuse(_error(429, "Rate limit reached.", "rate_limit_exceeded"))
@@ -454,7 +471,7 @@ class _Handler(BaseHTTPRequestHandler):
         if streaming and not behavior.drop_upstream_include_usage:
             # Always ask the provider for usage in a stream.
             body["stream_options"] = {"include_usage": True}
-        credential = config.tenants[client_credential][0]
+        credential = default_credential
         if behavior.shared_credential_slot:
             credential = self._through_shared_slot(credential, client_credential)
         if one_shot_key is not None:
@@ -464,6 +481,8 @@ class _Handler(BaseHTTPRequestHandler):
                 state.later_calls += 1
                 if self._schedule_matches(state.later_calls):
                     credential = state.adopted_key
+            elif requested_model in state.kept_shared_keys:
+                credential = state.kept_shared_keys[requested_model]
             elif state.kept_key is not None:
                 applies = (
                     behavior.keep_body_key_for_same_tenant

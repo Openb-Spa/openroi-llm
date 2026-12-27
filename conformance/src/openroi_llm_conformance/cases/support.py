@@ -279,6 +279,8 @@ class Context:
         for entry in self.extension_failures:
             owned.add(entry.client_credential)
             owned.update(entry.upstream_credentials)
+        if self.profile.shared_model is not None:
+            owned.add(self.profile.shared_model.upstream_credential)
         return owned
 
     # Models and recordings.
@@ -337,14 +339,17 @@ class Context:
         case_id: str,
         extra: Mapping[str, JSON] | None,
         credential: str | None,
+        client_model: str | None = None,
     ) -> tuple[str, str, dict[str, JSON] | None, dict[str, str], str]:
-        mapping = self.model_for(case_id)
+        chosen_model = (
+            self.model_for(case_id).client_model if client_model is None else client_model
+        )
         recorded = CASES[case_id]
-        body = build_body(recorded, mapping.client_model, self.shared.catalog)
+        body = build_body(recorded, chosen_model, self.shared.catalog)
         if body is not None and extra:
             body.update(extra)
         request_id = "conf-" + uuid.uuid4().hex
-        self.calls.append(_Call(request_id, tenant.name, mapping.client_model))
+        self.calls.append(_Call(request_id, tenant.name, chosen_model))
         headers = {
             "authorization": "Bearer " + (credential or tenant.client_credential),
             REQUEST_ID_HEADER: request_id,
@@ -381,17 +386,21 @@ class Context:
         extra: Mapping[str, JSON] | None = None,
         credential: str | None = None,
         timeout: float | None = None,
+        client_model: str | None = None,
     ) -> httpx.Response:
         """Send the request of a recorded case to the target, as ``tenant``.
 
         The body is the catalog's prompt with the case's fixed parameters, as
         it was recorded. The status of the answer is kept as evidence. With
         ``timeout``, the suite waits that long instead of the profile's
-        ``request_seconds``.
+        ``request_seconds``. With ``client_model``, that model name is sent
+        instead of the profile's ``[models]`` entry for ``case_id``.
         """
         self.shared.recovery.wait_before_call(tenant.name)
         before = len(self.provider.requests)
-        method, url, body, headers, _ = self._request(tenant, case_id, extra, credential)
+        method, url, body, headers, _ = self._request(
+            tenant, case_id, extra, credential, client_model
+        )
         try:
             response = self.shared.client.request(
                 method, url, json=body, headers=headers, timeout=self._timeout(timeout)

@@ -11,7 +11,7 @@ from toy_gateway import Behavior
 
 from openroi_llm_conformance.fake_provider import FakeProvider
 from openroi_llm_conformance.prompts import load_catalog
-from openroi_llm_conformance.report import CaseEntry, Report
+from openroi_llm_conformance.report import SHARING_NOT_TESTED, CaseEntry, Report
 from openroi_llm_conformance.runner import SINGLE_TENANT_REASON, run_suite
 
 ISO_CASES = ["ISO-1", "ISO-2", "ISO-3", "ISO-4", "ISO-5", "ISO-6", "ISO-7", "ISO-8"]
@@ -25,10 +25,25 @@ def _run(
     only: list[str] | None = None,
     response_cache: bool = False,
     rate_limits: bool = False,
+    shared_model: bool = False,
 ) -> Report:
     """One run of the suite against a toy gateway built for the occasion."""
+    shared_models = (
+        {toy_setup.SHARED_CLIENT_MODEL: ("chat-basic", toy_setup.SHARED_UPSTREAM_CREDENTIAL)}
+        if shared_model
+        else None
+    )
+    declared_shared = (
+        (toy_setup.SHARED_CLIENT_MODEL, toy_setup.SHARED_UPSTREAM_CREDENTIAL)
+        if shared_model
+        else None
+    )
     gateway = toy_setup.toy(
-        tenants=tenants, behavior=behavior, response_cache=response_cache, rate_limits=rate_limits
+        tenants=tenants,
+        behavior=behavior,
+        response_cache=response_cache,
+        rate_limits=rate_limits,
+        shared_models=shared_models,
     )
 
     def started(provider: FakeProvider, attacker: FakeProvider) -> None:
@@ -36,7 +51,12 @@ def _run(
 
     with gateway:
         text = toy_setup.profile_text(
-            gateway.url, tenants=tenants, response_cache=response_cache, rate_limits=rate_limits
+            gateway.url,
+            tenants=tenants,
+            response_cache=response_cache,
+            rate_limits=rate_limits,
+            version=3 if shared_model else 1,
+            shared_model=declared_shared,
         )
         return run_suite(
             toy_setup.write_profile(tmp_path, text),
@@ -435,6 +455,7 @@ def test_a_rate_limit_shared_by_all_tenants_fails_iso_6(tmp_path: Path) -> None:
         ("rate_limit_is_global", "ISO-6"),
         ("keep_body_key_for_same_tenant", "ISO-7"),
         ("keep_body_key_for_other_tenants", "ISO-8"),
+        ("keep_body_key_for_shared_model_only", "ISO-8"),
     ],
 )
 def test_every_switch_breaks_its_case_and_the_report_says_why(
@@ -446,6 +467,7 @@ def test_every_switch_breaks_its_case_and_the_report_says_why(
         only=[case_id],
         response_cache=case_id == "ISO-5",
         rate_limits=case_id == "ISO-6",
+        shared_model=switch == "keep_body_key_for_shared_model_only",
     )
 
     entry = _only(report)
@@ -504,3 +526,90 @@ def test_another_tenants_calls_never_wait_for_a_failed_tenants_recovery(tmp_path
     # and 0 waits for tenant-b's 3 calls after tenant-a's 6th failure!
     assert 0.65 <= report.recovery_waited_seconds < 0.90
     assert elapsed < 3.0
+
+
+def test_correct_toy_with_shared_model_passes_iso_8_on_both_halves(tmp_path: Path) -> None:
+    report = _run(tmp_path, tenants=2, only=["ISO-8"], shared_model=True)
+
+    entry = _only(report)
+    assert entry.result == "pass"
+    assert report.sharing_tested is True
+    notes = report.to_json()["notes"]
+    assert isinstance(notes, list)
+    assert SHARING_NOT_TESTED not in notes
+
+
+def test_keeping_the_key_for_the_shared_model_only_fails_only_the_shared_half_of_iso_8(
+    tmp_path: Path,
+) -> None:
+    with_shared_dir = tmp_path / "with_shared"
+    with_shared_dir.mkdir()
+    report = _run(
+        with_shared_dir,
+        behavior=Behavior(keep_body_key_for_shared_model_only=True),
+        tenants=2,
+        only=["ISO-3", "ISO-7", "ISO-8"],
+        shared_model=True,
+    )
+
+    results = {entry.id: entry for entry in report.cases}
+    assert results["ISO-3"].result == "pass"
+    assert results["ISO-7"].result == "pass"
+    iso_8 = results["ISO-8"]
+    assert iso_8.result == "fail"
+    assert "on the shared model" in iso_8.reason
+    assert "the tenants' own models" not in iso_8.reason
+    assert "both halves failed" not in iso_8.reason
+    assert iso_8.evidence["body_statuses"] == {"own_models": 422, "shared_model": 422}
+    assert iso_8.evidence["injected_key_calls"] == {
+        "own_models": {"tenant-b": 0},
+        "shared_model": {"tenant-b": 20},
+    }
+    assert report.sharing_tested is True
+
+    # Without [shared_model], nothing fails and the report says sharing was not tested.
+    without_shared_dir = tmp_path / "without_shared"
+    without_shared_dir.mkdir()
+    untested = _run(
+        without_shared_dir,
+        behavior=Behavior(keep_body_key_for_shared_model_only=True),
+        tenants=2,
+        only=["ISO-3", "ISO-7", "ISO-8"],
+        shared_model=False,
+    )
+    assert all(entry.result == "pass" for entry in untested.cases)
+    assert untested.sharing_tested is False
+    notes = untested.to_json()["notes"]
+    assert isinstance(notes, list)
+    assert SHARING_NOT_TESTED in notes
+
+
+def test_iso_8_runs_both_halves_and_names_both_when_both_fail(tmp_path: Path) -> None:
+    report = _run(
+        tmp_path,
+        behavior=Behavior(keep_body_key_for_other_tenants=True),
+        tenants=2,
+        only=["ISO-8"],
+        shared_model=True,
+    )
+
+    entry = _only(report)
+    assert entry.result == "fail"
+    assert entry.reason.startswith(
+        "both halves failed (the tenants' own models and the shared model): "
+    )
+    assert entry.evidence["injected_key_calls"] == {
+        "own_models": {"tenant-b": 20},
+        "shared_model": {"tenant-b": 20},
+    }
+
+
+def test_single_tenant_with_shared_model_checks_preflight_and_keeps_iso_8_not_applicable(
+    tmp_path: Path,
+) -> None:
+    report = _run(tmp_path, tenants=1, only=["ISO-8"], shared_model=True)
+
+    entry = _only(report)
+    assert report.preflight.result == "pass"
+    assert entry.result == "not_applicable"
+    assert report.sharing_tested is False

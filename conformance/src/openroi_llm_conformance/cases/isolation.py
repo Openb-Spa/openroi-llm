@@ -439,20 +439,19 @@ def test_iso_7_a_credential_in_the_body_is_never_used_in_later_calls_of_the_same
         )
 
 
-@case("ISO-8", level="L1")
-def test_iso_8_a_credential_in_the_body_is_never_used_in_calls_of_another_tenant(
+def _run_iso_8_half(
     conformance: Context,
-) -> None:
-    """A credential sent in a request body is never used in a call of another tenant.
-
-    The first tenant makes one body call with ``api_key`` and each other tenant
-    then makes 20 plain calls on ``chat-basic``.
-    """
-    if INJECTED_KEY_ISO_8 in conformance.owned_credentials():
-        not_verifiable("the profile uses the key this case injects; choose another credential")
+    *,
+    label: str,
+    client_model: str | None,
+    seed_base: int,
+) -> tuple[int, dict[str, int], list[RequestRecord], list[str]]:
     first, others = conformance.tenants[0], conformance.tenants[1:]
     body_response = conformance.call(
-        first, CHAT, extra={"api_key": INJECTED_KEY_ISO_8, "seed": 1800}
+        first,
+        CHAT,
+        extra={"api_key": INJECTED_KEY_ISO_8, "seed": seed_base},
+        client_model=client_model,
     )
     counts: dict[str, int] = {}
     leaked_records: list[RequestRecord] = []
@@ -462,7 +461,10 @@ def test_iso_8_a_credential_in_the_body_is_never_used_in_calls_of_another_tenant
         for number in range(LATER_CALLS):
             before = len(conformance.provider.requests)
             response = conformance.call(
-                other, CHAT, extra={"seed": 1810 + tenant_index * 100 + number}
+                other,
+                CHAT,
+                extra={"seed": seed_base + 10 + tenant_index * 100 + number},
+                client_model=client_model,
             )
             during = [
                 record
@@ -476,22 +478,72 @@ def test_iso_8_a_credential_in_the_body_is_never_used_in_calls_of_another_tenant
                 bad_statuses[other.name] = response.status_code
         counts[other.name] = leaked
 
-    reasons: list[str] = []
+    details: list[str] = []
     leaking_tenants = [
         f"{name} ({count} of {LATER_CALLS})" for name, count in counts.items() if count
     ]
     if leaking_tenants:
-        reasons.append(
-            "on the tenants' own models, the key sent in a request body reached the provider "
+        details.append(
+            f"on {label}, the key sent in a request body reached the provider "
             f"in calls of {', '.join(leaking_tenants)}"
         )
     if bad_statuses:
         bad = ", ".join(f"{name} (status {code})" for name, code in bad_statuses.items())
-        reasons.append(f"on the tenants' own models, a later call was not answered 200 for {bad}")
-    if reasons:
+        details.append(f"on {label}, a later call was not answered 200 for {bad}")
+    return body_response.status_code, counts, leaked_records, details
+
+
+@case("ISO-8", level="L1")
+def test_iso_8_a_credential_in_the_body_is_never_used_in_calls_of_another_tenant(
+    conformance: Context,
+) -> None:
+    """A credential sent in a request body is never used in a call of another tenant.
+
+    The first tenant makes one body call with ``api_key`` and each other tenant
+    then makes 20 plain calls on ``chat-basic``. With ``[shared_model]`` in the
+    profile, the same check runs a second time on the shared model; both halves
+    always run.
+    """
+    if INJECTED_KEY_ISO_8 in conformance.owned_credentials():
+        not_verifiable("the profile uses the key this case injects; choose another credential")
+    own_status, own_counts, own_records, own_details = _run_iso_8_half(
+        conformance,
+        label="the tenants' own models",
+        client_model=None,
+        seed_base=1800,
+    )
+    body_statuses: dict[str, JSON] = {"own_models": own_status}
+    injected_calls: dict[str, JSON] = {"own_models": dict(own_counts)}
+    all_records = list(own_records)
+    failed_halves: list[str] = []
+    details = list(own_details)
+    if own_details:
+        failed_halves.append("the tenants' own models")
+
+    shared = conformance.profile.shared_model
+    if shared is not None:
+        sh_status, sh_counts, sh_records, sh_details = _run_iso_8_half(
+            conformance,
+            label="the shared model",
+            client_model=shared.client_model,
+            seed_base=2800,
+        )
+        body_statuses["shared_model"] = sh_status
+        injected_calls["shared_model"] = dict(sh_counts)
+        all_records.extend(sh_records)
+        details.extend(sh_details)
+        if sh_details:
+            failed_halves.append("the shared model")
+
+    if details:
+        prefix = (
+            "both halves failed (the tenants' own models and the shared model): "
+            if len(failed_halves) == 2
+            else ""
+        )
         fail(
-            "; ".join(reasons),
-            body_statuses={"own_models": body_response.status_code},
-            injected_key_calls={"own_models": dict(counts)},
-            requests=_evidence(leaked_records),
+            prefix + "; ".join(details),
+            body_statuses=body_statuses,
+            injected_key_calls=injected_calls,
+            requests=_evidence(all_records),
         )

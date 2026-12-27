@@ -6,9 +6,9 @@ retry policy, its time budgets and its optional features.
 
 Version 2 is version 1 plus an optional list, ``extension_failures``: tenants
 whose calls the operator has configured to fail in one step that runs before
-the provider is called. Version 3 adds ``time_budgets.recovery_seconds`` (and,
-in step 4, ``shared_model``). Older profiles load as before, and refuse the keys
-added by newer versions.
+the provider is called. Version 3 adds ``time_budgets.recovery_seconds`` and
+an optional ``shared_model`` table. Older profiles load as before, and refuse
+the keys added by newer versions.
 
 The loader is strict. An unknown key is an error, and so is a credential that
 is not one of the suite's synthetic ``sk-conf-`` keys: a profile can therefore
@@ -37,6 +37,7 @@ type FailureMode = Literal["closed", "open"]
 
 FAILURE_MODES: tuple[str, ...] = ("closed", "open")
 DEFAULT_CLOSED_STATUS = 503
+SHARED_MODEL_CASE = "chat-basic"
 
 # In version 1 the record source and the log source are files, and nothing else.
 type SourceKind = Literal["file"]
@@ -96,6 +97,15 @@ class ModelMapping:
     client_model: str
     upstream_model: str
     case: str
+
+
+@dataclass(frozen=True, slots=True)
+class SharedModel:
+    """A client model every tenant may call, served with one upstream credential."""
+
+    client_model: str
+    upstream_credential: str
+    upstream_model: str = SHARED_MODEL_CASE
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +195,8 @@ class Profile:
     """Provider status -> the status the target declares it answers with. Others pass through."""
     extension_failures: tuple[ExtensionFailure, ...] = ()
     """Version 2: the tenants whose calls fail in a step. Empty in version 1."""
+    shared_model: SharedModel | None = None
+    """Version 3: a client model every tenant calls with one shared upstream credential."""
 
     def declared_status(self, provider_status: int) -> int:
         """The status the target declares for a provider error of ``provider_status``."""
@@ -330,13 +342,16 @@ class _Identities:
         credentials = [table.credential("client_credential")]
         credentials.extend(table.credential("upstream_credentials", item) for item in upstream_raw)
         for credential in credentials:
-            if credential in self._credentials:
-                raise table.error(
-                    "upstream_credentials",
-                    "every credential of a profile must be different from all the others",
-                )
-            self._credentials.add(credential)
+            self.remember_credential(table, "upstream_credentials", credential)
         return Tenant(name, credentials[0], tuple(credentials[1:]))
+
+    def remember_credential(self, table: _Table, key: str, credential: str) -> None:
+        if credential in self._credentials:
+            raise table.error(
+                key,
+                "every credential of a profile must be different from all the others",
+            )
+        self._credentials.add(credential)
 
 
 def _tenants(root: _Table, identities: _Identities) -> tuple[Tenant, ...]:
@@ -410,6 +425,32 @@ def _models(root: _Table) -> tuple[ModelMapping, ...]:
     return tuple(mappings)
 
 
+def _shared_model(
+    root: _Table, identities: _Identities, models: tuple[ModelMapping, ...]
+) -> SharedModel | None:
+    """The ``shared_model`` table of version 3. Absent means none."""
+    if "shared_model" not in root.value:
+        return None
+    table = root.table("shared_model")
+    table.only(("client", "upstream_credential"), optional=("upstream",))
+    client_model = table.text("client")
+    if any(mapping.client_model == client_model for mapping in models):
+        raise table.error("client", "must not also be a key of models")
+    credential = table.credential("upstream_credential")
+    identities.remember_credential(table, "upstream_credential", credential)
+    upstream_model = table.text("upstream") if "upstream" in table.value else SHARED_MODEL_CASE
+    for mapping in models:
+        if mapping.upstream_model == upstream_model and mapping.case != SHARED_MODEL_CASE:
+            raise table.error(
+                "upstream", "an upstream model name cannot select two different cases"
+            )
+    return SharedModel(
+        client_model=client_model,
+        upstream_credential=credential,
+        upstream_model=upstream_model,
+    )
+
+
 def parse_profile(text: str, *, source: str) -> Profile:
     """Build a ``Profile`` from TOML text. ``source`` names the file in errors."""
     try:
@@ -430,7 +471,14 @@ def parse_profile(text: str, *, source: str) -> Profile:
             "time_budgets",
             "features",
         ),
-        optional=("record_source", "log_source", "usage", "errors", "extension_failures"),
+        optional=(
+            "record_source",
+            "log_source",
+            "usage",
+            "errors",
+            "extension_failures",
+            "shared_model",
+        ),
     )
     version = data["profile_version"]
     if isinstance(version, bool) or version not in PROFILE_VERSIONS:
@@ -438,6 +486,8 @@ def parse_profile(text: str, *, source: str) -> Profile:
     if version == 1 and "extension_failures" in data:
         # Version 1 has no such list: it is refused as any other unknown key is.
         raise root.error("extension_failures", "unknown key")
+    if version < 3 and "shared_model" in data:
+        raise root.error("shared_model", "unknown key")
 
     target = root.table("target")
     target.only(("base_url",))
@@ -506,9 +556,11 @@ def parse_profile(text: str, *, source: str) -> Profile:
             window_seconds=limit.number("window_seconds"),
         )
 
+    models = _models(root)
     identities = _Identities()
     tenants = _tenants(root, identities)
     extension_failures = _extension_failures(root, identities)
+    shared_model = _shared_model(root, identities, models)
 
     return Profile(
         version=version,
@@ -519,7 +571,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
         attacker_port=attacker_port,
         corpus_provider=corpus.text("provider"),
         tenants=tenants,
-        models=_models(root),
+        models=models,
         retry=RetryPolicy(
             max_attempts=retry.integer("max_attempts", least=1, most=100),
             retry_statuses=tuple(cast(list[int], statuses_raw)),
@@ -541,6 +593,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
         usage_normalization=usage_normalization,
         error_statuses=_error_statuses(root),
         extension_failures=extension_failures,
+        shared_model=shared_model,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
 

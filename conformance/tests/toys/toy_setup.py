@@ -20,6 +20,8 @@ MODELS = {
     "conformance/chat-cached-prompt": "chat-cached-prompt",
     "conformance/embeddings-basic": "embeddings-basic",
 }
+SHARED_CLIENT_MODEL = "conformance/shared-chat"
+SHARED_UPSTREAM_CREDENTIAL = "sk-conf-upstream-shared"
 
 # The tenants whose calls fail in a step, for ERR-6: apart from the ordinary tenants.
 # Name -> client credential, upstream credentials, mode and, for closed, status.
@@ -83,6 +85,7 @@ def toy(
     forward_seed: bool = True,
     pause_tenant_seconds: float = 0.0,
     pause_all_tenants_seconds: float = 0.0,
+    shared_models: dict[str, tuple[str, str]] | None = None,
 ) -> ToyGateway:
     """A toy gateway that knows the first ``tenants`` tenants. Not started yet.
 
@@ -112,6 +115,7 @@ def toy(
             pause_tenant_seconds=pause_tenant_seconds,
             pause_all_tenants_seconds=pause_all_tenants_seconds,
             models=dict(MODELS if models is None else models),
+            shared_models=dict(shared_models or {}),
             response_cache=response_cache,
             rate_limit=rate_limit,
             records_path=records_path,
@@ -149,6 +153,7 @@ def profile_text(
     step_tenants: tuple[str, ...] = (),
     declared_modes: dict[str, str] | None = None,
     recovery_seconds: float | None = None,
+    shared_model: tuple[str, str] | tuple[str, str, str] | None = None,
 ) -> str:
     """The text of a profile for the toy gateway.
 
@@ -204,6 +209,16 @@ def profile_text(
         )
     lines.append("[models]")
     lines.extend(f'"{client}" = "{upstream}"' for client, upstream in (models or MODELS).items())
+    if shared_model is not None:
+        lines.extend(
+            [
+                "[shared_model]",
+                f'client = "{shared_model[0]}"',
+                f'upstream_credential = "{shared_model[1]}"',
+            ]
+        )
+        if len(shared_model) == 3:
+            lines.append(f'upstream = "{shared_model[2]}"')
     for name, (client_credential, upstream) in list(TENANTS.items())[:tenants]:
         declared = (upstream_credentials or {}).get(name, upstream[0])
         lines.extend(

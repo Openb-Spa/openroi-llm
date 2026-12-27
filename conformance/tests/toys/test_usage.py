@@ -485,6 +485,7 @@ def test_every_behavior_switch_is_known() -> None:
         "adopt_body_api_key",
         "keep_body_key_for_same_tenant",
         "keep_body_key_for_other_tenants",
+        "keep_body_key_for_shared_model_only",
         "kept_key_first_only",
         "kept_key_twentieth_only",
         "kept_key_every_second",
