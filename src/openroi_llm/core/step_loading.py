@@ -7,11 +7,17 @@ imported at start; a reference that cannot be imported, an attribute that is
 not there, or an object that does not declare the contract stops the start.
 The error names the configuration key and the reference, and never holds the
 text of an exception raised by the imported code.
+
+The five points of a call (spec 003) each take a list of such references,
+loaded the same way by ``load_chains``. One object may serve several points,
+if it has their methods: the mode and the budget it declares hold for all of
+them. An entry may close the step it names, at that entry only. The engine
+ships no step for these points.
 """
 
 import importlib
-from collections.abc import Sequence
-from typing import cast
+from collections.abc import Mapping, Sequence
+from typing import Protocol, cast
 
 from openroi_llm.core.builtin_steps import (
     BuiltinAuthenticate,
@@ -19,24 +25,39 @@ from openroi_llm.core.builtin_steps import (
     TenantCredentials,
 )
 from openroi_llm.core.steps import (
+    POINTS,
     STEP_REFERENCE,
     AuthenticateStep,
     CredentialsStep,
+    Point,
+    ReadyChains,
+    ReadyStep,
     ReadySteps,
     StepContractError,
-    StepName,
     check_step,
+    ready_step,
 )
 
 _KEY = "openroi_llm.steps"
 _MISSING = object()
 
 
-def _where(name: StepName, reference: str | None) -> str:
+class ChainEntry(Protocol):
+    """One entry of a point's list in the configuration."""
+
+    @property
+    def ref(self) -> str: ...
+
+    @property
+    def closed(self) -> bool: ...
+
+
+def _where(name: str, reference: str | None) -> str:
     return f"{_KEY}.{name}" if reference is None else f"{_KEY}.{name} ({reference})"
 
 
-def _import(name: StepName, reference: str) -> object:
+def _import(name: str, reference: str) -> object:
+    """The object ``reference`` names. ``name`` is its key under ``openroi_llm.steps``."""
     where = _where(name, reference)
     if not STEP_REFERENCE.fullmatch(reference):
         # Not shown: it does not have the shape of a reference, so it may be anything.
@@ -86,4 +107,34 @@ def load_steps(
         credentials=cast("CredentialsStep", chosen_credentials),
         authenticate_budget=authenticate_budget,
         credentials_budget=credentials_budget,
+    )
+
+
+def load_chains(entries: Mapping[Point, Sequence[ChainEntry]]) -> ReadyChains:
+    """The steps of the five points for a start, each imported and checked.
+
+    A point that ``entries`` leaves out has no step. Raises ``StepContractError``
+    when a step cannot be used at its point: the error names the entry, as
+    ``openroi_llm.steps.<point>[<position>]``, and its reference.
+    """
+    chains: dict[Point, tuple[ReadyStep, ...]] = {}
+    for point in POINTS:
+        ready: list[ReadyStep] = []
+        seen: set[str] = set()
+        for position, entry in enumerate(entries.get(point, ())):
+            key = f"{point}[{position}]"
+            if entry.ref in seen:
+                raise StepContractError(_where(key, entry.ref), "is named twice at this point")
+            seen.add(entry.ref)
+            step = _import(key, entry.ref)
+            ready.append(
+                ready_step(step, point, position, _where(key, entry.ref), close=entry.closed)
+            )
+        chains[point] = tuple(ready)
+    return ReadyChains(
+        before_call=chains["before_call"],
+        deployment_chosen=chains["deployment_chosen"],
+        after_call=chains["after_call"],
+        stream=chains["stream"],
+        call_end=chains["call_end"],
     )

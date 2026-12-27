@@ -1,4 +1,5 @@
-"""Metadata-only logging (spec 002, Logging, version 1; Constitution §1.8 and §1.9).
+"""Metadata-only logging (specs 002 and 003, Logging, version 2; Constitution §1.8 and
+§1.9).
 
 The engine logs through the functions of this module and nothing else: each one
 takes typed, enumerated fields, checked when called, so no log line can hold a
@@ -25,7 +26,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from typing import Final, Literal, TextIO
 
 from openroi_llm.core.errors import ERROR_TABLE, ErrorCode
 from openroi_llm.core.event import (
+    EVENT_FORMATS,
     ROUTES,
     CallEvent,
     EventFormat,
@@ -74,7 +76,7 @@ _FAILURE_REASONS: Final[tuple[FailureReason, ...]] = (
     "invalid_value",
     "over_budget",
 )
-_EVENT_FORMATS: Final[tuple[EventFormat, ...]] = ("event", "observation-v1")
+_EVENT_FORMATS: Final[tuple[EventFormat, ...]] = EVENT_FORMATS
 _PLACES: Final[tuple[InternalErrorPlace, ...]] = (
     "call",
     "sink",
@@ -88,7 +90,11 @@ _WORD = re.compile(r"[A-Za-z0-9_]{1,64}")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _OPEN_FLAGS: Final = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
 
-FieldValue = None | bool | int | str | Mapping[str, str | None]
+StepLine = Mapping[str, str | int | None]
+"""One entry of the ``call`` line's ``steps``, as in the event."""
+FieldValue = (
+    None | bool | int | str | Mapping[str, str | None] | Mapping[str, float] | Sequence[StepLine]
+)
 
 _engine = logging.getLogger(ENGINE_LOGGER)
 
@@ -233,7 +239,11 @@ def _milliseconds(start: datetime, end: datetime) -> int:
 
 
 def log_call(event: CallEvent, *, step_failure: FailureReason | None = None) -> None:
-    """The one INFO line of a call, made from its event."""
+    """The one INFO line of a call, made from its event.
+
+    ``steps`` and ``step_seconds`` are the event's, which checked their shape when
+    it was built: the line can hold nothing the event could not.
+    """
     if not isinstance(event, CallEvent):
         raise LogFieldError("log_call takes a CallEvent")
     if step_failure is not None and (
@@ -262,6 +272,17 @@ def log_call(event: CallEvent, *, step_failure: FailureReason | None = None) -> 
             "error_code": event.error_code,
             "failed_step": event.failed_step,
             "step_failure": step_failure,
+            "steps": [
+                {
+                    "step": entry.step,
+                    "mode": entry.mode,
+                    "result": entry.result,
+                    "count": entry.count,
+                    "step_code": entry.step_code,
+                }
+                for entry in event.steps
+            ],
+            "step_seconds": dict(event.step_seconds),
             "upstream_status": event.upstream_status,
             "duration_ms": _milliseconds(event.started_at, event.ended_at),
             "upstream_headers_ms": None
@@ -314,7 +335,7 @@ def log_refused(
 def log_engine_started(*, tenants: int, models: int, event_format: EventFormat) -> None:
     """The INFO line written once the engine is ready to take calls."""
     if event_format not in _EVENT_FORMATS:
-        raise LogFieldError("event_format must be event or observation-v1")
+        raise LogFieldError("event_format must be event, observation-v1 or observation-v2")
     _emit(
         logging.INFO,
         "engine_started",

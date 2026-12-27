@@ -2,26 +2,27 @@
 
 Describes modules, contracts, critical flows and the registry of structural decisions (ADRs). Before any change that affects the structure of the system, the agent MUST read this file.
 
-**Draft 0.1 · 2026-11-30. Under review.** The ADRs in section 4 are decisions already made. Sections 1 to 3 are tentative: each module and each contract is fixed by its first spec. Section 5 lists what is still to be decided. Sections 1 and 2 were updated on 2026-12-17 for what spec 002 fixed.
+**Draft 0.1 · 2026-11-30. Under review.** The ADRs in section 4 are decisions already made. Sections 1 to 3 are tentative: each module and each contract is fixed by its first spec. Section 5 lists what is still to be decided. Sections 1 and 2 were updated on 2026-12-17 for what spec 002 fixed, and on 2026-12-26 for what spec 003 fixed.
 
 ## 1. Main modules
 
 `openroi-llm` is an LLM gateway engine: open and compatible with LiteLLM (ADR-001). In its first phase it is an engine for those who bring their own control plane (ADR-005). OpenROI, by Openb, is its first intended consumer.
 
-Dependency rule: arrows point toward `core/`'s types, never from them outward. As spec 002 built it, the core's types (`errors`, `secret`, `tenant`, `steps`) import nothing outside `core/`. `providers/` builds on them, and `usage/` imports nothing from the engine. Two modules of `core/` reach out, and nothing reaches back to them: the event uses `usage/`'s counters, and the call function, `core/call.py`, composes `providers/`, `usage/` and the logging module.
+Dependency rule: arrows point toward `core/`'s types, never from them outward. As specs 002 and 003 built it, `errors`, `secret` and `tenant` import nothing outside `core/`, and `steps` and `event` use `usage/`'s counters only; `providers/` builds on `core/`, and `usage/` imports nothing from the engine. The call function, `core/call.py`, composes `providers/`, `usage/` and the logging module, and nothing reaches back to it.
 
 | Module | Responsibility | Depends on | Status |
 |---|---|---|---|
-| `core/` | The call function, `handle_call` (`call.py`): routes, order of checks, pass-through, streaming, every exit. The error table (`errors.py`), the steps contract and its built-in steps (`steps.py`, `builtin_steps.py`, `step_loading.py`), the per-call event (`event.py`), secrets and tenant names. No external dependencies | Its types: nothing. The event: `usage/`. The call function: `providers/`, `usage/`, the logging module | Fixed by spec 002 |
+| `core/` | The call function, `handle_call` (`call.py`): routes, order of checks, pass-through, streaming, step chains, every exit. The error table (`errors.py`), the steps contract and its built-in steps (`steps.py`, `builtin_steps.py`, `step_loading.py`), the per-call event (`event.py`), secrets and tenant names. No external dependencies | `errors`, `secret`, `tenant`: nothing. `steps`, `event`: `usage/`. The call function: `providers/`, `usage/`, the logging module | Fixed by specs 002 and 003 |
 | `providers/` | Adapters per wire format. In spec 002: OpenAI pass-through (`openai.py`) and one HTTP client per tenant and origin (`http.py`). Anthropic and Gemini later. The adapter interface is internal until the second adapter (ADR-003) | `core/`, `httpx` | Fixed by spec 002 for OpenAI |
 | `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` | Tentative: no module yet |
 | `usage/` | Disjoint counters from the provider's usage block, kept beside it (`counters.py`); stream events read as server-sent events (`sse.py`) | — | Fixed by spec 002 |
-| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by spec 002 |
-| `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn` | All of the above, `uvicorn` | Fixed by spec 002 |
+| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002 and 003 |
+| `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn` | All of the above, `uvicorn` | Fixed by specs 002 and 003 |
+| `steps.py` | The public names a step's author imports (`openroi_llm.steps`) | `core/`, `usage/` | Fixed by spec 003 |
 | `sink.py` | The event file: JSON Lines, a bounded queue, a writer thread, drained at stop | `core/` (the event), the logging module | Fixed by spec 002 |
-| `logging.py` | Metadata-only logging: one function per log event, JSON lines, third-party records without their message | `core/` (the error table) | Fixed by spec 002 |
+| `logging.py` | Metadata-only logging: one function per log event, JSON lines, third-party records without their message | `core/` (the error table) | Fixed by specs 002 and 003 |
 
-`core/`, `providers/`, `usage/` and `config/` never import `server/` or `uvicorn`, and the logging module and the sink never import `config/` (spec 002, business rule 7); `tests/test_boundaries.py` enforces every rule.
+`core/`, `providers/`, `usage/` and `config/` never import `server/` or `uvicorn`, the logging module and the sink never import `config/`, and `steps.py` imports only `core/` and `usage/` (spec 002, business rule 7; ADR-025); `tests/test_boundaries.py` enforces every rule.
 
 Outside the core, as separate packages:
 
@@ -33,7 +34,7 @@ Outside the core, as separate packages:
 
 ## 2. Key contracts
 
-Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
+Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Spec 003 fixed version 2 of the steps, the per-call event and the logging, added `step_refused` to version 1 of the error table and the step chains and `observation-v2` to version 1 of the configuration, and added version 2 of the conformance suite's profile, observation schema and case catalog (ERR-6). Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
 
 ### 2.1 Client API
 
@@ -42,7 +43,7 @@ OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embed
 **Version 1** (spec 002):
 - **The routes.** The three routes, each with a client credential (`Authorization: Bearer`). The order of checks is fixed, and a body that carries a credential or a destination is refused.
 - **Headers.** The response headers are an allowlist: the call id `x-openroi-llm-call-id`, the client's `x-request-id`, and the provider's `content-type` and `retry-after` where allowed.
-- **The error table.** Thirteen codes, each with a status, a type and a retryable flag.
+- **The error table.** Fourteen codes, each with a status, a type and a retryable flag; `step_refused` (spec 003) also carries `step_code`.
 - **The pass-through.** What is sent to the provider and what comes back: the body relayed as received, the stream event by event, with three exceptions.
 - **The start command.** `python -m openroi_llm serve` and how it stops.
 
@@ -50,7 +51,7 @@ OpenAI-compatible: `/v1/chat/completions` (with streaming and tools), `/v1/embed
 
 Authentication, before the call, deployment chosen, after the call, error and stream. Each step declares whether it fails open or closed, and its time budget (Constitution §1.13). This is where each product's control plane connects, and masking too. The first two steps, `authenticate` and `credentials`, are version 1 of the contract (ADR-022, spec 002). In version 1 they fail closed only, within a declared budget. The built-in steps read the configuration's tenants, and an operator may replace either one by naming a `package.module:name` in the configuration.
 
-Version 2 (ADR-025, spec 003) adds `before_call`, `deployment_chosen`, `after_call`, `stream` and `call_end`, which takes the place of the error point. It is decided and not built yet: the engine runs version 1.
+**Version 2** (ADR-025, spec 003) adds five points, each a chain of steps run in order and empty by default: `before_call`, `deployment_chosen`, `after_call`, `stream` (with `stream_end`) and `call_end`, which takes the place of the error point and runs on every exit after the answer has ended. Steps return a closed set of results (`Pass`, `Replace`, `ReplaceEvents` or `Refuse`), share one per-call scope that the engine never reads, and declare `open` or `closed` (`authenticate` and `credentials` are closed only; `call_end` is open only; the configuration may only tighten `open` to `closed`). The public module `openroi_llm.steps` holds the names a step's author imports. Version 1 steps load and work unchanged.
 
 ### 2.3 Provider adapter interface
 
@@ -67,14 +68,14 @@ One versioned event per call, sent to a destination the operator configures. Met
 - **Where.** A JSON Lines file, through a bounded queue that never drops a line and is drained at stop.
 - **The log** is its own contract, version 1: JSON lines, metadata only, at any level.
 
-Version 2 of the event and of the log (ADR-026, spec 003) adds what the steps did and the time they took. It is decided and not built yet: the engine writes version 1.
+**Version 2** of the event and of the log (ADR-026, spec 003) is what the engine writes. Built after `call_end` has run, it adds `steps` (one counted entry per step and result that did not simply pass), `step_seconds` (the seconds spent in the steps of each point) and a widened `failed_step` (`credentials`, or `point[position]`). The sink writes `event` (version 2), `observation-v2` (with `step_failures`, for ERR-6) or `observation-v1` (unchanged).
 
 ### 2.5 Configuration
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
 
-**Version 1** (spec 002, ADR-021, ADR-024) is one YAML file, read once at start.
-- **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events, logging, limits, http and steps.
+**Version 1** (specs 002 and 003; ADR-021, ADR-024) is one YAML file, read once at start.
+- **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events (`event`, `observation-v1` or `observation-v2`), logging, limits, http and steps (`authenticate`, `credentials`, and a list of `package.module:name` or `{ref, failure_mode: closed}` entries for each of the five points of version 2).
 - **Credentials** are written only as `os.environ/NAME`, and no credential is shared between tenants.
 - **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them), stops the start. The router parameters come with the router spec.
 
@@ -139,7 +140,6 @@ These are not ADRs yet.
 
 | # | Topic | Proposal |
 |---|---|---|
-| P-2 | Per-call extension contract, and compatibility adapter for LiteLLM hooks | Steps `authenticate` and `credentials` fixed by ADR-022; the other steps and fail-open decided by ADR-025 and built in spec 003; the hooks adapter outside the core remains |
 | P-6 | Single internal model for translating between formats | Decide with the first adapter that translates |
 | P-7 | LiteLLM-compatible Python SDK: whether it is in, with what scope and in which phase | Design the core as a library, with the server as a layer on top, so the option stays open |
 | P-8 | Engine overhead budget (p95) | No proposal yet |
@@ -147,8 +147,11 @@ These are not ADRs yet.
 | P-10 | `/v1/completions` in the first phase | No proposal yet |
 | P-12 | Price catalog | No: the engine does not price calls |
 | P-13 | Masking: identifiers to start with | RUT, CUIT, CPF and RFC |
+| P-14 | Compatibility adapter for LiteLLM hooks (ADR-007) | Outside the core, in a separate package; its gaps with the steps contract are listed in spec 003's Think §4 |
 
 P-1 (license) was settled by ADR-017.
+
+P-2 (per-call extension contract) was settled by ADR-022 and ADR-025 (specs 002 and 003); the compatibility adapter for LiteLLM hooks is P-14.
 
 P-3 (per-call event) was settled by ADR-023.
 

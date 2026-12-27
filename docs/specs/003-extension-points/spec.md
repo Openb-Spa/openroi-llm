@@ -1,8 +1,8 @@
 # 003 — Extension points
 
-**Status:** In progress since 2026-12-21, following `implementation-plan.md`. Approved by the General Manager on 2026-12-20. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** Closed on 2026-12-26: implemented in steps 0 to 10 of `implementation-plan.md`, with every acceptance criterion checked. The items it leaves open are listed at the end. In progress from 2026-12-21. Approved by the General Manager on 2026-12-20. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before the open items lists every departure.
 
-**Packages:** `openroi-llm`, the engine, and `openroi-llm-conformance`, the suite, for ERR-6 only.
+**Packages:** `openroi-llm`, the engine, and `openroi-llm-conformance`, the suite, for ERR-6 only. How to write and configure a step: the repository's `README.md`; ERR-6 and profile version 2: `conformance/README.md`.
 
 ## Purpose
 
@@ -233,21 +233,39 @@ The ordinary tenant must be answered 200 each time. Without `extension_failures`
 
 ## Acceptance criteria
 
-- [ ] ADRs in `/docs/Architecture.md` for the steps contract version 2, and for the event version 2 with the log's and the observation schema's
-- [ ] With no new step configured, the engine's existing tests of the relay pass unchanged, and the conformance suite gives the verdicts it gave at the close of spec 002
-- [ ] With a step that passes at every point, the suite gives the same verdicts, and the first event of a stream reaches the client before the provider sends its last
-- [ ] ERR-6 passes against the engine at L1 and L2, for a closed and an open tenant, in CI. It passes against the correct toy gateway and fails against a toy for each property it judges
-- [ ] The suite reads version 1 profiles and records as before
-- [ ] Tests of every result and every failure reason, at each point, in each mode the point allows, and of a version 1 step loading unchanged
-- [ ] Tests of each check on a replaced body, of the order of chains, of the modes the configuration may set, and of the usage read from the provider's original answer
-- [ ] Tests of the stream: held events released by `stream_end`, the order of the last events, and nothing held sent after a break
-- [ ] Tests of `call_end` on each outcome, at the stop of the engine, and of its failures in the event
-- [ ] A step that masks and restores a synthetic identifier, in the tests only, works on a plain answer and on a stream that splits the placeholder across events
-- [ ] The canary test runs with steps that keep the canary in the scope, raise it and return it in a wrong value: it is in no log line, event or error
-- [ ] `ruff` and `mypy --strict` pass in both packages; coverage is at least 80% in the engine's core and in the suite
-- [ ] `/docs/Architecture.md` §1, §2 and §5 updated: P-2 closed for the contract, and the LiteLLM hooks adapter as a pending item of its own
-- [ ] `README.md` says how to write and configure a step; `conformance/README.md` covers ERR-6 and the profile's version 2; spec 001 points to this spec for ERR-6
-- [ ] This spec and the index are updated
+- [x] ADRs in `/docs/Architecture.md` for the steps contract version 2, and for the event version 2 with the log's and the observation schema's
+- [x] With no new step configured, the engine's existing tests of the relay pass unchanged, and the conformance suite gives the verdicts it gave at the close of spec 002
+- [x] With a step that passes at every point, the suite gives the same verdicts, and the first event of a stream reaches the client before the provider sends its last
+- [x] ERR-6 passes against the engine at L1 and L2, for a closed and an open tenant, in CI. It passes against the correct toy gateway and fails against a toy for each property it judges
+- [x] The suite reads version 1 profiles and records as before
+- [x] Tests of every result and every failure reason, at each point, in each mode the point allows, and of a version 1 step loading unchanged
+- [x] Tests of each check on a replaced body, of the order of chains, of the modes the configuration may set, and of the usage read from the provider's original answer
+- [x] Tests of the stream: held events released by `stream_end`, the order of the last events, and nothing held sent after a break
+- [x] Tests of `call_end` on each outcome, at the stop of the engine, and of its failures in the event
+- [x] A step that masks and restores a synthetic identifier, in the tests only, works on a plain answer and on a stream that splits the placeholder across events
+- [x] The canary test runs with steps that keep the canary in the scope, raise it and return it in a wrong value: it is in no log line, event or error
+- [x] `ruff` and `mypy --strict` pass in both packages; coverage is at least 80% in the engine's core and in the suite
+- [x] `/docs/Architecture.md` §1, §2 and §5 updated: P-2 closed for the contract, and the LiteLLM hooks adapter as a pending item of its own
+- [x] `README.md` says how to write and configure a step; `conformance/README.md` covers ERR-6 and the profile's version 2; spec 001 points to this spec for ERR-6
+- [x] This spec and the index are updated
+
+**Evidence at closing,** one line per criterion, in the order above:
+
+1. **The ADRs.** ADR-025 (steps contract, version 2, in 7cb9813) and ADR-026 (per-call event, version 2, with the log's and the observation schema's, in 20b7f75) in `docs/Architecture.md` §4, merged in PR #31 before the first code commit. No dependency was added.
+2. **Relay and conformance without steps.** `tests/call/test_recordings.py`, `tests/call/test_stub.py` and the `no steps` run of `tests/conformance/test_conformance.py`: 19 `pass`, 0 `fail`, 4 `not_applicable` (ISO-5, ISO-6, ERR-6 at L1 and L2), 0 `not_verifiable`, and the attacker endpoint not contacted.
+3. **Conformance and first stream event with passing steps.** The `steps` run of `tests/conformance/test_conformance.py` (`tests/conformance/engine-steps.yaml`, `profile-steps.toml` and `suite_steps`), and `tests/call/test_stream_steps.py` for the first event reaching the client before the provider sends its last.
+4. **ERR-6.** `conformance/src/openroi_llm_conformance/cases/failures.py`, `conformance/tests/toys/test_step_failures.py` (passes against the correct toy and fails against one broken toy per property), the `steps` run of `tests/conformance/test_conformance.py` (21 `pass`, ERR-6 `pass` at L1 and L2), and `.github/workflows/engine.yml`.
+5. **Version 1 profiles and records.** `conformance/tests/profile/test_profile.py`, `conformance/tests/test_observation.py`, and `tests/core/test_event.py` (`observation-v1` lines unchanged byte for byte).
+6. **Every result, failure reason, mode and version 1 loading.** `tests/core/test_step_chains.py` (step 3, merged in PR #35), `tests/core/test_steps.py` and `tests/core/test_step_loading.py`.
+7. **Checks on a replaced body, chain order, configuration tightening and original usage.** `tests/call/test_points.py`, `tests/config/test_load.py` and `tests/core/test_step_loading.py`.
+8. **Stream steps.** `tests/call/test_stream_steps.py` and `tests/usage/test_sse.py`: held events released by `stream_end`, the order at the end (`stream_end`, usage, `[DONE]`), and nothing held sent on a broken, silent, errored or refused stream.
+9. **`call_end` and the stop.** `tests/call/test_call_end.py` and `tests/server/test_start.py`: every outcome, `client_disconnect` and `cancelled` included, the 10-second wait at stop, `over_budget` when outlasted, and `call_end`'s failures recorded in the event.
+10. **Synthetic masking and restoration.** `tests/call/test_consumers.py` (`Masking` over plain answers and over a stream that splits `<id-1>` and `<id-2>` across events, plus the event-loop blocking comparison).
+11. **The canary test with steps.** `tests/test_canary.py` and `tests/canary_steps.py`: every logger forced to DEBUG, canary placed in the scope, raised and returned in wrong values across every point, in no log line, event or error.
+12. **`ruff`, `mypy --strict` and coverage.** Clean in both packages: 2,312 passed (2 POSIX-only skipped on Windows) in the engine with 100% coverage in every module of `core/` and 99.28% overall; 819 passed in `conformance/` with 96.20% coverage and 10 recordings checked with 0 findings.
+13. **`docs/Architecture.md` §1, §2 and §5.** Updated in step 10: `steps.py` and the version 2 contracts in §1 and §2; P-2 closed for the contract and the LiteLLM hooks adapter split out as P-14 in §5.
+14. **Documentation and pointers.** `README.md` ("Steps", tested by `tests/test_readme.py`), `conformance/README.md` (ERR-6 and profile version 2, tested by `conformance/tests/test_readme.py`), and the ERR-6 row of `docs/specs/001-conformance-suite/spec.md`.
+15. **This spec, the plan and the index.** Marked Closed in step 10.
 
 ## Out of scope
 
@@ -275,3 +293,30 @@ Each one is a point where the Think left a gap or contradicted a rule.
 | 3.2: a replaced body may have any boolean `stream` | It keeps the client's `stream` | The client would get an answer of a kind it did not ask for |
 | 3.6: `model` not discussed for a call that ends in `before_call` | The event names the client's model if it is configured | Without it, the call has no observation record, and ERR-6 could not be judged at L2 |
 | 6: error table version 2 | Version 1 | Spec 002 says that adding a code is compatible |
+
+## Open items after this spec
+
+What this spec leaves open, besides its out-of-scope list. Each is a known limit of version 2 or work for a later spec; none breaks an acceptance criterion.
+
+- **A stream step's held memory and per-event budget.**
+  - A `stream` step that holds events keeps them in memory of its own; the engine sets no limit on how much it holds.
+  - An `open` step on `stream` that runs over its budget on every event adds `budget_seconds` to each event; the event's `count` in `steps` shows how many times it happened.
+- **State inside a step object.** One step object serves every tenant at once. `call.scope` belongs to one call; any state a step keeps on itself must carry the tenant in its key, which the engine cannot check (`README.md`).
+- **Blocking work on the event loop.** Step methods are `async` on the engine's event loop and must move blocking work to a thread with `asyncio.to_thread` themselves.
+- **The stop bound.** With up to 10 seconds for calls in flight, up to 10 seconds for `call_end` chains still running, and up to 10 seconds to drain the sink, a stop may take up to 30 seconds (25 in spec 002).
+- **`after_call` and `stream` configured apart.** Configuring one without the other leaves the other kind of answer relayed without steps (`README.md`).
+- **What steps cannot see or return yet.**
+  - `CallView` carries `call_id`, `tenant`, `route`, `stream` and `scope` only: steps do not see client request headers.
+  - `CredentialsStep` takes `(tenant, deployment)` and returns a `Secret`: it receives no `CallView` and cannot return `Refuse`.
+  - `before_call` has no `Answer` result yet for answering without calling the provider.
+  - `Refuse` accepts statuses 400, 403, 404, 409, 413, 422, 429 and 503 (not 401), puts `"step_refused"` in `error.code` and the step's code in `error.step_code`, and carries no extra structured fields.
+- **Open items from spec 002** that this spec did not touch: answers written by `uvicorn` without a call id, `certifi`-only TLS, a stream kept alive by comments, the unrotated single-process event file, fixed ports in the conformance run, no `LICENSE` file inside `conformance/`, strict refusal of unread LiteLLM YAML sections, and Linux-only CI.
+- **Pending decisions** in `docs/Architecture.md` §5:
+  - P-6 (an internal model for translation);
+  - P-7 (a Python SDK);
+  - P-8 (the overhead budget);
+  - P-9 (minimum Python version);
+  - P-10 (`/v1/completions`);
+  - P-12 (the price catalog);
+  - P-13 (masking);
+  - P-14 (the LiteLLM hooks compatibility adapter, split from P-2).

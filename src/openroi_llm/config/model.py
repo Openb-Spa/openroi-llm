@@ -102,11 +102,26 @@ class HttpConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class StepEntryConfig:
+    """One entry of a point's list: a step, as ``package.module:name``."""
+
+    ref: str
+    closed: bool = False
+    """Whether the configuration closes the step at this entry (``failure_mode: closed``)."""
+
+
+@dataclass(frozen=True, slots=True)
 class StepsConfig:
-    """``openroi_llm.steps``: replacements of the built-in steps, as ``package.module:name``."""
+    """``openroi_llm.steps``: replacements of the built-in steps, as ``package.module:name``,
+    and the steps of the five points of a call, a list each, empty by default."""
 
     authenticate: str | None
     credentials: str | None
+    before_call: tuple[StepEntryConfig, ...] = ()
+    deployment_chosen: tuple[StepEntryConfig, ...] = ()
+    after_call: tuple[StepEntryConfig, ...] = ()
+    stream: tuple[StepEntryConfig, ...] = ()
+    call_end: tuple[StepEntryConfig, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

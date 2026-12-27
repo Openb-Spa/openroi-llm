@@ -23,7 +23,7 @@ from openroi_llm.core.call import (
 from openroi_llm.core.event import CallEvent
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.step_loading import load_steps
-from openroi_llm.core.steps import DeploymentView, ReadySteps
+from openroi_llm.core.steps import DeploymentView, ReadyChains, ReadySteps
 from openroi_llm.providers.http import ClientPool
 
 TENANTS = ("acme", "globex")
@@ -81,6 +81,7 @@ def engine(
     pool: ClientPool | None = None,
     max_body_bytes: int = 65_536,
     max_event_bytes: int = 1_048_576,
+    chains: ReadyChains | None = None,
 ) -> Engine:
     return Engine(
         steps=steps or ready_steps(),
@@ -89,6 +90,7 @@ def engine(
         sink=ListSink(),
         max_body_bytes=max_body_bytes,
         max_event_bytes=max_event_bytes,
+        chains=chains or ReadyChains(),
     )
 
 

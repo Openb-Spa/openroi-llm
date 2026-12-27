@@ -1257,7 +1257,9 @@ def test_a_cancellation_from_outside_goes_on_as_a_cancellation(
     asyncio.run(go())
 
     # Not a failure, in either mode: nothing is recorded, and the chain does not go on.
-    assert entries(record) == []
+    # At call_end only the stop of the engine cancels, past its wait: that is recorded.
+    stopped = [("call_end[0]", "open", "over_budget", 1, None)]
+    assert entries(record) == (stopped if point == "call_end" else [])
     assert [seen[0] for seen in after.seen if seen[0] == method] == []
     assert record.seconds()[point] > 0
 

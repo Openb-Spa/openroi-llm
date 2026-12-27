@@ -3,9 +3,9 @@
 ``run_command`` is what ``python -m openroi_llm serve`` runs. In order:
 
 1. **Prepare**, before anything listens: read the configuration, set up the
-   log, load the steps, open the event file. Any failure stops the start with
-   one line on standard error, the error's own message (which never holds a
-   value), and exit code 2.
+   log, import and check the steps it names, open the event file. Any failure
+   stops the start with one line on standard error, the error's own message
+   (which never holds a value), and exit code 2.
 2. **Listen** on the host and port: a socket of the engine's own, so that a
    port already taken is one clean line and exit code 1.
 3. **Serve** with ``uvicorn``, configured so that it adds nothing to the
@@ -15,10 +15,13 @@
 4. **Stop**, on SIGINT or SIGTERM, and on Windows Ctrl+C (SIGINT) or
    Ctrl+Break (SIGBREAK): ``uvicorn`` stops accepting, lets the calls in flight
    end for ``GRACE_SECONDS``, then cancels the rest, whose events say
-   ``cancelled``. The engine then waits for the cancelled calls to record
-   themselves, closes its HTTP clients, drains the event sink and writes
-   ``engine_stopped``. Windows cannot send SIGTERM to another process: there a
-   service manager stops the engine with Ctrl+Break.
+   ``cancelled``. The engine then waits ``END_SECONDS`` for the calls that are
+   ending: their ``call_end`` steps, their events and their log lines. An end
+   that outlasts the wait is cancelled: the step it was in is recorded
+   ``over_budget``, and its event is still written. The engine then closes its
+   HTTP clients, drains the event sink and writes ``engine_stopped``. Windows
+   cannot send SIGTERM to another process: there a service manager stops the
+   engine with Ctrl+Break.
 
 This is the one module of the engine that imports ``uvicorn`` (ADR-020).
 """
@@ -38,8 +41,14 @@ import uvicorn
 from openroi_llm.config import Config, ConfigError, load_config
 from openroi_llm.core.call import Engine, Upstream
 from openroi_llm.core.event import CallEvent
-from openroi_llm.core.step_loading import load_steps
-from openroi_llm.core.steps import DeploymentView, ReadySteps, StepContractError
+from openroi_llm.core.step_loading import load_chains, load_steps
+from openroi_llm.core.steps import (
+    POINTS,
+    DeploymentView,
+    ReadyChains,
+    ReadySteps,
+    StepContractError,
+)
 from openroi_llm.logging import (
     LoggingSetup,
     LoggingSetupError,
@@ -57,8 +66,12 @@ DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 4000
 GRACE_SECONDS: Final = 10
 """How long the calls in flight may go on after a stop signal (spec 002, Starting)."""
-RECORD_SECONDS: Final = 5.0
-"""How long the stop waits for cancelled calls to hand over their events."""
+END_SECONDS: Final = 10.0
+"""How long the stop waits for the calls that are ending: their ``call_end`` steps,
+their events and their log lines (spec 003)."""
+HANDOVER_SECONDS: Final = 1.0
+"""How long an end the stop cancelled has to hand its event to the sink. It takes
+no time unless a step holds on to its cancellation or the sink is full."""
 EXIT_OK: Final = 0
 EXIT_CANNOT_LISTEN: Final = 1
 EXIT_CANNOT_START: Final = 2
@@ -111,7 +124,9 @@ class Prepared:
     logging: LoggingSetup
 
 
-def engine_of(config: Config, steps: ReadySteps, sink: CountingSink) -> Engine:
+def engine_of(
+    config: Config, steps: ReadySteps, sink: CountingSink, chains: ReadyChains | None = None
+) -> Engine:
     """The call's view of a configuration."""
     deployments = {
         name: Upstream(
@@ -131,6 +146,7 @@ def engine_of(config: Config, steps: ReadySteps, sink: CountingSink) -> Engine:
         pool=ClientPool(max_connections=config.http.max_connections, proxy=config.http.proxy),
         sink=sink,
         max_body_bytes=config.limits.max_body_bytes,
+        chains=chains or ReadyChains(),
     )
 
 
@@ -152,10 +168,11 @@ def prepare(path: Path, *, log_stream: TextIO | None = None) -> Prepared:
             credentials=config.steps.credentials,
             tenants=config.tenants,
         )
+        chains = load_chains({point: getattr(config.steps, point) for point in POINTS})
         sink = CountingSink(
             JsonLinesSink(config.events.path, config.events.format, config.events.queue_size)
         )  # opened last: a failure before it leaves no event file behind
-        engine = engine_of(config, steps, sink)
+        engine = engine_of(config, steps, sink, chains)
     except (SinkOpenError, StepContractError) as error:
         setup.close()
         raise StartError(str(error)) from None
@@ -175,9 +192,15 @@ class Service:
     """``uvicorn`` serving the engine on one socket, until stopped."""
 
     def __init__(
-        self, prepared: Prepared, sock: socket.socket, *, grace: int = GRACE_SECONDS
+        self,
+        prepared: Prepared,
+        sock: socket.socket,
+        *,
+        grace: int = GRACE_SECONDS,
+        end_seconds: float = END_SECONDS,
     ) -> None:
         self.prepared = prepared
+        self.end_seconds = end_seconds
         self.sock = sock
         self.app = EngineApp(prepared.engine)
         self.server = uvicorn.Server(
@@ -228,12 +251,25 @@ class Service:
             await self._finish()
 
     async def _finish(self) -> None:
-        calls = {task for task in self.app.calls if not task.done()}
-        for task in calls:
+        engine = self.prepared.engine
+        for task in self.app.calls:
             task.cancel()  # those uvicorn left running when told to quit at once
-        if calls:
-            await asyncio.wait(calls, timeout=RECORD_SECONDS)
-        await self.prepared.engine.pool.aclose()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.end_seconds
+        while True:
+            # A cancelled call starts its end as it unwinds: look again after each wait.
+            ending = {task for task in (*self.app.calls, *engine.endings) if not task.done()}
+            left = deadline - loop.time()
+            if not ending or left <= 0:
+                break
+            await asyncio.wait(ending, timeout=left)
+        late = {task for task in engine.endings if not task.done()}
+        if late:
+            await asyncio.sleep(0)  # an end created just now has started: it will record itself
+            for task in late:
+                task.cancel()
+            await asyncio.wait(late, timeout=HANDOVER_SECONDS)
+        await engine.pool.aclose()
         await self.prepared.sink.sink.stop()
         log_engine_stopped(cancelled_calls=self.prepared.sink.cancelled)
 
