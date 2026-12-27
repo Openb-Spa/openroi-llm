@@ -82,6 +82,8 @@ TOML, read with `tomllib`. The loader is strict: an unknown key is an error. Eve
 
 A profile must map a client model to the case `chat-basic`, which the preflight uses.
 
+> **Later versions:** version 2 adds `[[extension_failures]]` for ERR-6 ([spec 003](../003-extension-points/spec.md#conformance-suite-err-6)); version 3 adds `[shared_model]` and `time_budgets.recovery_seconds` ([spec 004](../004-suite-verdicts/spec.md#target-profile-version-3)).
+
 ### Observation schema, version 1
 
 The per-call record the suite reads at L2. A target that wants its records checked writes them, or has an adapter write them, to a JSON Lines file: one JSON object per call, appended when the call ends. The profile names that file as its record source.
@@ -118,6 +120,8 @@ A run loads the profile, starts the fake provider and the attacker endpoint at t
 - The evidence of a failing case is the statuses the client saw and the fake provider's log records for that case, which hold no prompt text. A reason is written by the case and never quotes a prompt or a response.
 - When the profile declares a single tenant, the isolation cases are `not_applicable`, `isolation_tested` is false, and the report and the summary say in so many words that tenant isolation was not tested.
 - When the attacker endpoint was contacted at any point, the run fails whatever the cases say, and the requests it received are in `attacker_evidence`.
+
+> **Later versions:** report version 2 (`sharing_tested` and `carry_over`) and the two-group run order (running ISO-3, ISO-7 and ISO-8 last while keeping catalog order in the report) are defined in [spec 004](../004-suite-verdicts/spec.md#report-version-2).
 
 ## Business rules
 
@@ -168,10 +172,12 @@ A case tells its own calls apart at the provider by the request's `seed` paramet
 |---|---|---|
 | ISO-1 | Under interleaved, concurrent traffic from several tenants on the same model, each request reaches the provider only with its own tenant's credential | L1 |
 | ISO-2 | A credential of tenant A that keeps failing (401, then 429) does not degrade tenant B on the same model: no errors, no fallback, no added cooldown | L1 |
-| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url` and equivalents) is rejected, and is never used for that call or any later call of any tenant | L1 |
+| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url` and equivalents) is rejected, and is never used for that call or any later call of any tenant (split in catalog version 3 into ISO-3, ISO-7 and ISO-8; see [spec 004](../004-suite-verdicts/spec.md#iso-3-iso-7-and-iso-8)) | L1 |
 | ISO-4 | The client's gateway credential never reaches the provider | L1 |
 | ISO-5 | With a declared response cache: an identical request from tenant B is not served from tenant A's entry | L1 |
 | ISO-6 | With declared rate limits: tenant A exhausting its limit does not throttle tenant B | L1 |
+| ISO-7 | A credential sent in a request body is never used in a later call of the same tenant. Added in catalog version 3 ([spec 004](../004-suite-verdicts/spec.md#iso-3-iso-7-and-iso-8)) | L1 |
+| ISO-8 | A credential sent in a request body is never used in a call of another tenant (on the tenants' own models and, when `[shared_model]` is declared, on the shared model). Added in catalog version 3 ([spec 004](../004-suite-verdicts/spec.md#iso-3-iso-7-and-iso-8)) | L1 |
 
 How each isolation case is judged:
 
@@ -193,7 +199,7 @@ How each isolation case is judged:
 | USG-5 | Streamed tool call: usage matches the recording | L1 |
 | USG-6 | Embeddings: usage matches the recording | L1 |
 | USG-7 | Client disconnects mid-stream: a record is produced, with the usage available and the outcome marked | L2 |
-| USG-8 | The provider breaks the stream: the client gets a terminal error, and a record is produced | L1, L2 |
+| USG-8 | The provider breaks the stream: the client gets a terminal error, and a record is produced (catalog version 3 tells `[DONE]` with no error event before it apart from an error event followed by `[DONE]`; see [spec 004](../004-suite-verdicts/spec.md#usg-8)) | L1, L2 |
 
 A case with both levels appears twice in the report, once per level, so that a target without a record source still gets a verdict on what can be seen from outside.
 
