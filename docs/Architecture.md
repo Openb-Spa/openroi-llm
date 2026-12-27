@@ -28,7 +28,7 @@ Outside the core, as separate packages:
 
 | Package | What it is | Decision |
 |---|---|---|
-| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006, ADR-010 |
+| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006, ADR-010, ADR-027 |
 | Masking | Recognizers and restoration, with no base product. Connects through the extension points | ADR-004 |
 | LiteLLM hooks compatibility | Adapter for callbacks with the `CustomLogger` signature | ADR-007 |
 
@@ -133,6 +133,12 @@ The latency budget of each flow is still to be set (section 5, P-8).
   - **The observation schema's version 2,** in the conformance suite, adds `step_failures`, which ERR-6 needs at L2. The suite still reads version 1. The engine writes either one, as `observation-v1`, unchanged, or `observation-v2`.
 
   All of it stays metadata only (Constitution §1.8): a step's exception, its values and the scope are never recorded. Alternative considered: keep version 1 and record only failures in `failed_step`, which cannot tell an open failure from a closed one. Decided in spec 003 (Q-6, Q-7, Q-9).
+- **ADR-027 [2026-12-26] The conformance suite's contracts after spec 004.** Case catalog version 3, target profile version 3 and report version 2, as spec 004 defines them.
+  - **Case catalog, version 3.** ISO-3 judges only the body call itself across all three fields (`api_key`, `api_base` and `base_url`); ISO-7 (20 later calls of the same tenant) and ISO-8 (20 later calls of each other tenant, on the tenants' own models and, when declared, on a shared model) judge what the target kept. ISO-3, ISO-7 and ISO-8 run after every other case so what they inject cannot fail an earlier case, while the report keeps the catalog's order. USG-8 tells apart `[DONE]` with no error event before it from an error event followed by `[DONE]`.
+  - **Target profile, version 3.** Adds two optional parts: `[shared_model]` (a client model every tenant calls that the target serves with one synthetic upstream credential) and `time_budgets.recovery_seconds` (0 to 60 seconds waited before the next call of a tenant whose last call was made to fail). Profiles of versions 1 and 2 still load and run unchanged, and refuse the new keys.
+  - **Report, version 2.** Adds `sharing_tested` (whether ISO-8 ran on a shared model, with a note when two or more tenants are declared and it did not) and `carry_over` (requests carrying one of the three cases' injected keys seen during the preflight or an earlier case, from an earlier run on a target that was not restarted).
+
+  The observation schema stays at version 2 and the wire recordings at format 1. Decided in spec 004 (Q-1 to Q-7).
 
 ## 5. Pending decisions
 
