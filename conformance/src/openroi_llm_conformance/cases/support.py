@@ -13,6 +13,7 @@ A reason is written by the case. It never quotes a prompt or a response.
 """
 
 import json
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -64,6 +65,46 @@ REQUEST_ID_HEADER = "x-request-id"
 
 # How often the record file is read again while the suite waits for a record.
 _RECORD_POLL_SECONDS = 0.02
+
+_FAILURE_OUTCOMES = frozenset({"recorded-error", "synthetic-error", "broken-stream", "stalled"})
+
+
+def _was_made_to_fail(record: RequestRecord) -> bool:
+    """Whether ``record`` is a provider call the suite made fail by design."""
+    return record.outcome in _FAILURE_OUTCOMES or (
+        record.fault is not None and record.fault.startswith("delay")
+    )
+
+
+class RecoveryTracker:
+    """Per-tenant recovery wait after a call made to fail (spec 004)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._until: dict[str, float] = {}
+        self.waited_seconds = 0.0
+
+    def wait_before_call(self, tenant: str) -> None:
+        with self._lock:
+            until = self._until.get(tenant, 0.0)
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        started = time.monotonic()
+        time.sleep(remaining)
+        elapsed = time.monotonic() - started
+        with self._lock:
+            self.waited_seconds += elapsed
+
+    def note_call_end(self, tenant: str, recovery_seconds: float) -> None:
+        if recovery_seconds <= 0:
+            return
+        until = time.monotonic() + recovery_seconds
+        with self._lock:
+            current = self._until.get(tenant, 0.0)
+            if until > current:
+                self._until[tenant] = until
+
 
 type Level = Literal["L1", "L2"]
 
@@ -140,6 +181,7 @@ class Shared:
     logs: LogSource | None = None
     canary: str = ""
     """A token drawn at random for the run, for ERR-5. Never written to the report."""
+    recovery: RecoveryTracker = field(default_factory=RecoveryTracker)
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +352,27 @@ class Context:
         url = self.profile.target_base_url + recorded.endpoint
         return recorded.method, url, body, headers, request_id
 
+    def _note_if_made_to_fail(
+        self, tenant: Tenant, before: int, extra: Mapping[str, JSON] | None
+    ) -> None:
+        recovery = self.profile.time_budgets.recovery_seconds
+        if recovery <= 0:
+            return
+        during = self.provider.requests[before:]
+        seed = extra.get("seed") if extra else None
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            relevant = [
+                r for r in during if r.seed == seed or r.credential in tenant.upstream_credentials
+            ]
+        else:
+            relevant = [
+                r
+                for r in during
+                if r.credential in tenant.upstream_credentials or r.credential is None
+            ] or list(during)
+        if any(_was_made_to_fail(record) for record in relevant):
+            self.shared.recovery.note_call_end(tenant.name, recovery)
+
     def call(
         self,
         tenant: Tenant,
@@ -326,10 +389,15 @@ class Context:
         ``timeout``, the suite waits that long instead of the profile's
         ``request_seconds``.
         """
+        self.shared.recovery.wait_before_call(tenant.name)
+        before = len(self.provider.requests)
         method, url, body, headers, _ = self._request(tenant, case_id, extra, credential)
-        response = self.shared.client.request(
-            method, url, json=body, headers=headers, timeout=self._timeout(timeout)
-        )
+        try:
+            response = self.shared.client.request(
+                method, url, json=body, headers=headers, timeout=self._timeout(timeout)
+            )
+        finally:
+            self._note_if_made_to_fail(tenant, before, extra)
         self.statuses.append(response.status_code)
         return response
 
@@ -349,6 +417,8 @@ class Context:
         ``timeout``, the suite also stops reading once that much time has passed
         in all, even while data still arrives, and marks the result timed out.
         """
+        self.shared.recovery.wait_before_call(tenant.name)
+        before = len(self.provider.requests)
         method, url, body, headers, request_id = self._request(tenant, case_id, extra, None)
         events: list[str] = []
         status = 0
@@ -385,6 +455,8 @@ class Context:
         except httpx.TransportError as error:
             transport_error = type(error).__name__
             timed_out = isinstance(error, httpx.TimeoutException)
+        finally:
+            self._note_if_made_to_fail(tenant, before, extra)
         return StreamResult(
             status=status,
             request_id=request_id,

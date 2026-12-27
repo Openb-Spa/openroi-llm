@@ -81,6 +81,8 @@ def toy(
     step_tenants: tuple[str, ...] = (),
     record_schema_version: int = 1,
     forward_seed: bool = True,
+    pause_tenant_seconds: float = 0.0,
+    pause_all_tenants_seconds: float = 0.0,
 ) -> ToyGateway:
     """A toy gateway that knows the first ``tenants`` tenants. Not started yet.
 
@@ -107,6 +109,8 @@ def toy(
             step_failures=step_failures,
             record_schema_version=record_schema_version,
             forward_seed=forward_seed,
+            pause_tenant_seconds=pause_tenant_seconds,
+            pause_all_tenants_seconds=pause_all_tenants_seconds,
             models=dict(MODELS if models is None else models),
             response_cache=response_cache,
             rate_limit=rate_limit,
@@ -144,6 +148,7 @@ def profile_text(
     version: int = 1,
     step_tenants: tuple[str, ...] = (),
     declared_modes: dict[str, str] | None = None,
+    recovery_seconds: float | None = None,
 ) -> str:
     """The text of a profile for the toy gateway.
 
@@ -185,6 +190,8 @@ def profile_text(
     ]
     if records or logs:
         lines.append(f"record_seconds = {RECORD_SECONDS}")
+    if recovery_seconds is not None:
+        lines.append(f"recovery_seconds = {recovery_seconds}")
     lines += [
         "[features]",
         f"response_cache = {str(response_cache).lower()}",

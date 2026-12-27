@@ -85,9 +85,10 @@ def test_a_valid_profile_loads() -> None:
     profile = parse_profile(VALID, source="profile.toml")
 
     assert profile.version == 1
-    assert PROFILE_VERSION == 2
-    assert PROFILE_VERSIONS == (1, 2)
+    assert PROFILE_VERSION == 3
+    assert PROFILE_VERSIONS == (1, 2, 3)
     assert profile.extension_failures == ()
+    assert profile.time_budgets.recovery_seconds == 0.0
     assert profile.name == "a-gateway"
     assert profile.target_base_url == "http://127.0.0.1:8080/v1"
     assert (profile.provider_host, profile.provider_port, profile.attacker_port) == (
@@ -208,7 +209,7 @@ def test_a_credential_that_is_not_synthetic_is_refused_and_not_repeated(
 @pytest.mark.parametrize(
     ("old", "new", "where"),
     [
-        ("profile_version = 1", "profile_version = 3", "profile_version"),
+        ("profile_version = 1", "profile_version = 4", "profile_version"),
         ("profile_version = 1", "profile_version = 0", "profile_version"),
         ("profile_version = 1", "profile_version = true", "profile_version"),
         ('name = "a-gateway"', "", "name"),
@@ -678,3 +679,50 @@ def test_the_list_must_hold_at_least_one_entry(value: str) -> None:
     error = _error(VALID_2.replace("[target]", f"extension_failures = {value}\n\n[target]"))
 
     assert error.where.startswith("extension_failures")
+
+
+# Version 3: recovery_seconds in time_budgets.
+
+VALID_3 = VALID.replace("profile_version = 1", "profile_version = 3")
+
+
+def test_a_version_3_profile_defaults_recovery_seconds_to_zero() -> None:
+    profile = parse_profile(VALID_3, source="profile.toml")
+
+    assert profile.version == 3
+    assert profile.time_budgets.recovery_seconds == 0.0
+
+
+@pytest.mark.parametrize("value", ["0", "0.0", "0.25", "30", "60", "60.0"])
+def test_a_version_3_profile_accepts_recovery_seconds_from_0_to_60(value: str) -> None:
+    text = VALID_3.replace(
+        "isolation_extra_latency_seconds = 0.5",
+        f"isolation_extra_latency_seconds = 0.5\nrecovery_seconds = {value}",
+    )
+    profile = parse_profile(text, source="profile.toml")
+
+    assert profile.time_budgets.recovery_seconds == float(value)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_older_profiles_refuse_recovery_seconds(version: int) -> None:
+    text = VALID.replace("profile_version = 1", f"profile_version = {version}").replace(
+        "isolation_extra_latency_seconds = 0.5",
+        "isolation_extra_latency_seconds = 0.5\nrecovery_seconds = 5.0",
+    )
+    error = _error(text)
+
+    assert error.where == "time_budgets.recovery_seconds"
+    assert error.detail == "unknown key"
+
+
+@pytest.mark.parametrize("value", ["-0.01", "-1", "60.01", "120", "true", '"5"', "inf", "nan"])
+def test_recovery_seconds_outside_0_to_60_is_refused(value: str) -> None:
+    text = VALID_3.replace(
+        "isolation_extra_latency_seconds = 0.5",
+        f"isolation_extra_latency_seconds = 0.5\nrecovery_seconds = {value}",
+    )
+    error = _error(text)
+
+    assert error.where == "time_budgets.recovery_seconds"
+    assert "from 0 to 60" in error.detail

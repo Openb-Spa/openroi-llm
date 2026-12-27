@@ -454,3 +454,53 @@ def test_every_switch_breaks_its_case_and_the_report_says_why(
     assert entry.evidence
     assert report.result == "fail"
     assert report.exit_code == 1
+
+
+def test_a_pause_that_hits_every_tenant_still_fails_iso_2_even_with_recovery_declared(
+    tmp_path: Path,
+) -> None:
+    """Other tenants never wait for recovery_seconds, so ISO-2 still catches global pauses."""
+    gateway = toy_setup.toy(tenants=2, pause_all_tenants_seconds=0.35)
+    with gateway:
+        text = toy_setup.profile_text(gateway.url, tenants=2, version=3, recovery_seconds=0.45)
+        report = run_suite(
+            toy_setup.write_profile(tmp_path, text),
+            toy_setup.CORPUS,
+            only_cases=["ISO-2"],
+            out=io.StringIO(),
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+
+    entry = _only(report)
+    assert entry.result == "fail"
+    assert "answered with status 503, not 200" in entry.reason
+
+
+def test_another_tenants_calls_never_wait_for_a_failed_tenants_recovery(tmp_path: Path) -> None:
+    """With per-tenant pause and a large recovery_seconds, tenant-b in ISO-2 does not wait."""
+    import time
+
+    gateway = toy_setup.toy(tenants=2, pause_tenant_seconds=0.1)
+    with gateway:
+        # 6 failing calls of tenant-a wait 5 * 0.12 s = 0.6 s; if tenant-b waited for a 0.12 s
+        # recovery on its 3 calls, or if a 0.5 s recovery after the last failure blocked tenant-b,
+        # waited_seconds would include tenant-b. Check with 1 failing call via RecoveryTracker too.
+        text = toy_setup.profile_text(gateway.url, tenants=2, version=3, recovery_seconds=0.15)
+        started = time.monotonic()
+        report = run_suite(
+            toy_setup.write_profile(tmp_path, text),
+            toy_setup.CORPUS,
+            only_cases=["ISO-2"],
+            out=io.StringIO(),
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+        elapsed = time.monotonic() - started
+
+    entry = _only(report)
+    assert entry.result == "pass"
+    # Tenant-a made 6 failing calls -> exactly 5 waits between its own 6 calls (~0.75 s),
+    # and 0 waits for tenant-b's 3 calls after tenant-a's 6th failure!
+    assert 0.65 <= report.recovery_waited_seconds < 0.90
+    assert elapsed < 3.0

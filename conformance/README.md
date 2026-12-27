@@ -83,7 +83,7 @@ Each case ends with one result:
 
 ## Write a target profile
 
-A profile is a TOML file, version 1 or 2, that says how to reach the target and what it claims. Version 2 is version 1 plus the optional `[[extension_failures]]` list, described [below](#tenants-whose-calls-fail-in-a-step-version-2). The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
+A profile is a TOML file, version 1, 2 or 3, that says how to reach the target and what it claims. Version 2 is version 1 plus the optional `[[extension_failures]]` list, described [below](#tenants-whose-calls-fail-in-a-step-version-2). Version 3 adds the optional `time_budgets.recovery_seconds` budget. Older profiles load as before and refuse keys added in newer versions. The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
 
 ### Credentials are synthetic
 
@@ -93,7 +93,7 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 
 | Key | Required | Meaning |
 |---|---|---|
-| `profile_version` | yes | The integer `1` or `2` |
+| `profile_version` | yes | The integer `1`, `2` or `3` |
 | `name` | yes | A name for the report |
 | `target.base_url` | yes | The target's OpenAI-compatible base URL, ending in `/v1` |
 | `fake_provider.host`, `.port`, `.attacker_port` | yes | Where the fake provider and the attacker endpoint listen. Fixed ports: you configure the target's upstream to this address before the run |
@@ -106,6 +106,7 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 | `time_budgets.provider_timeout_seconds` | yes | How long the target declares it waits for the provider's answer before it answers the client with an error (ERR-4) |
 | `time_budgets.isolation_extra_latency_seconds` | yes | How much slower a tenant's call may get while another tenant's credential keeps failing, before the suite calls it degraded (ISO-2) |
 | `time_budgets.record_seconds` | with a record or log source | How long after a call ends its record, or its log lines, may take to appear. Required when the profile has a record source or a log source, and only allowed then |
+| `time_budgets.recovery_seconds` | no, version 3 only | How long the target refuses a tenant's calls by itself after a provider failure, from `0` to `60` (`0` when absent). After a call made to fail ends, the next call of that same tenant waits until that time has passed; calls of other tenants never wait, and when above `0` a note in the report gives the value and the total time waited |
 | `features.response_cache` | yes | Whether the target caches responses (ISO-5) |
 | `features.rate_limits` | yes | Whether the target limits calls per tenant (ISO-6) |
 | `features.rate_limit` | with `rate_limits = true` | `{ requests = N, window_seconds = W }`: one tenant's limit. Only allowed when `rate_limits` is true |

@@ -191,6 +191,10 @@ class ToyConfig:
     """The observation schema version of the records. Version 2 carries step failures."""
     forward_seed: bool = True
     """Whether the ``seed`` parameter is sent on to the provider. A target need not."""
+    pause_tenant_seconds: float = 0.0
+    """How long a tenant's own calls are refused (503) after a provider failure."""
+    pause_all_tenants_seconds: float = 0.0
+    """Broken on purpose: pause every tenant after any tenant's provider failure."""
     behavior: Behavior = field(default_factory=Behavior)
 
 
@@ -278,6 +282,8 @@ class _State:
         self.slot_writer = ""
         self.failures: dict[str, int] = {}
         self.cooled_until: dict[str, float] = {}
+        self.tenant_paused_until: dict[str, float] = {}
+        self.all_paused_until: float = 0.0
         self.adopted_key: str | None = None
         self.kept_key: str | None = None
         self.kept_key_owner: str = ""
@@ -427,6 +433,15 @@ class _Handler(BaseHTTPRequestHandler):
             if cooled:
                 return self._refuse(_error(503, "The model is cooling down.", "model_unavailable"))
 
+        now = time.monotonic()
+        with state.lock:
+            paused = (
+                state.all_paused_until > now
+                or state.tenant_paused_until.get(client_credential, 0.0) > now
+            )
+        if paused:
+            return self._refuse(_error(503, "The tenant is recovering.", "tenant_paused"))
+
         if behavior.step_failure_trips_everyone:
             with state.lock:
                 tripped = state.tripped
@@ -471,6 +486,15 @@ class _Handler(BaseHTTPRequestHandler):
         if stopped is not None:
             return stopped
         answer, served = self._forward(url, headers, content, streaming)
+        if served.outcome in ("error", "upstream_stream_error"):
+            ended = time.monotonic()
+            with state.lock:
+                if config.pause_tenant_seconds > 0:
+                    state.tenant_paused_until[client_credential] = (
+                        ended + config.pause_tenant_seconds
+                    )
+                if config.pause_all_tenants_seconds > 0:
+                    state.all_paused_until = ended + config.pause_all_tenants_seconds
         if answer is None:
             return served
         if behavior.cooldown_per_model:

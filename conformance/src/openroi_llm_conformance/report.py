@@ -96,6 +96,8 @@ class Report:
     attacker_evidence: list[dict[str, JSON]] = field(default_factory=list)
     sharing_tested: bool = False
     carry_over: list[CarryOverEntry] = field(default_factory=list)
+    recovery_seconds: float = 0.0
+    recovery_waited_seconds: float = 0.0
 
     @property
     def attacker_contacted(self) -> bool:
@@ -132,6 +134,11 @@ class Report:
             notes.append(ISOLATION_NOT_TESTED if self.tenants < 2 else "No isolation case ran.")
         if self.setup_error is None and self.tenants >= 2 and not self.sharing_tested:
             notes.append(SHARING_NOT_TESTED)
+        if self.setup_error is None and self.recovery_seconds > 0:
+            notes.append(
+                f"The profile declares recovery_seconds = {self.recovery_seconds:g} s; "
+                f"the run waited {self.recovery_waited_seconds:.3f} s in all."
+            )
         if self.carry_over:
             notes.append(CARRY_OVER_NOTE)
         if self.attacker_contacted:

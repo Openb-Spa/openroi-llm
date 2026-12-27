@@ -115,10 +115,14 @@ def _with_seed(conformance: Context, seed: int) -> list[RequestRecord]:
     return [record for record in conformance.provider_requests() if record.seed == seed]
 
 
+def _saw_unseeded_request(conformance: Context) -> bool:
+    return any(record.seed is None for record in conformance.provider_requests())
+
+
 def _attempts(conformance: Context, seed: int) -> int:
     """How many requests of the call with ``seed`` reached the provider."""
     attempts = len(_with_seed(conformance, seed))
-    if attempts == 0 and conformance.provider_requests():
+    if attempts == 0 and _saw_unseeded_request(conformance):
         not_verifiable(
             "the target does not forward the seed parameter, so the attempts of a call "
             "cannot be counted at the provider"
@@ -166,7 +170,7 @@ def test_err_1_provider_errors_come_back_openai_shaped_with_the_declared_status(
         _inject(conformance, tenant, _provider_error(conformance, status), model)
         response = conformance.call(tenant, CHAT, extra={"seed": seed})
         if not any(record.fault is not None for record in _with_seed(conformance, seed)):
-            if not _with_seed(conformance, seed) and conformance.provider_requests():
+            if not _with_seed(conformance, seed) and _saw_unseeded_request(conformance):
                 not_verifiable(
                     "the target does not forward the seed parameter, so its calls cannot "
                     "be told apart at the provider"

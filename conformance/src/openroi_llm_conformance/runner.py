@@ -420,6 +420,7 @@ def run_suite(
         report.profile_name = profile.name
         report.profile_sha256 = profile.sha256
         report.tenants = len(profile.tenants)
+        report.recovery_seconds = profile.time_budgets.recovery_seconds
         if not allow_ephemeral_ports and 0 in (profile.provider_port, profile.attacker_port):
             raise _Setup(
                 SetupError(
@@ -487,6 +488,7 @@ def run_suite(
                     CarryOverEntry(during, key, count)
                     for (during, key), count in carry_over.items()
                 ]
+                report.recovery_waited_seconds = shared.recovery.waited_seconds
                 # After a record source error the target was not judged: no verdicts.
                 report.cases = [] if collector.record_error else collector.ordered_entries()
     except _Setup as setup:

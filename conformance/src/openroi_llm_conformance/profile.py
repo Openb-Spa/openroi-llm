@@ -1,4 +1,4 @@
-"""Target profile, versions 1 and 2.
+"""Target profile, versions 1, 2 and 3.
 
 A profile is a TOML file that declares how to reach the gateway under test and
 what it claims: its tenants and their credentials, its model mapping, its
@@ -6,9 +6,9 @@ retry policy, its time budgets and its optional features.
 
 Version 2 is version 1 plus an optional list, ``extension_failures``: tenants
 whose calls the operator has configured to fail in one step that runs before
-the provider is called. They are apart from ``tenants``, so the preflight and
-the cases that do not judge them never use them. A version 1 profile loads as
-before, and refuses the list.
+the provider is called. Version 3 adds ``time_budgets.recovery_seconds`` (and,
+in step 4, ``shared_model``). Older profiles load as before, and refuse the keys
+added by newer versions.
 
 The loader is strict. An unknown key is an error, and so is a credential that
 is not one of the suite's synthetic ``sk-conf-`` keys: a profile can therefore
@@ -16,6 +16,7 @@ never hold a real secret.
 """
 
 import hashlib
+import math
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -26,10 +27,11 @@ from urllib.parse import urlsplit
 
 from openroi_llm_conformance.recordings.check import is_synthetic_key
 
-PROFILE_VERSION = 2
+PROFILE_VERSION = 3
 """The newest version this loader reads."""
-PROFILE_VERSIONS = (1, 2)
+PROFILE_VERSIONS = (1, 2, 3)
 """Every version this loader reads."""
+MAX_RECOVERY_SECONDS = 60.0
 
 type FailureMode = Literal["closed", "open"]
 
@@ -121,6 +123,7 @@ class TimeBudgets:
     provider_timeout_seconds: float
     isolation_extra_latency_seconds: float
     record_seconds: float | None = None
+    recovery_seconds: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +237,17 @@ class _Table:
         value = self.value[key]
         if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
             raise self.error(key, "must be a number greater than zero")
+        return float(value)
+
+    def number_between(self, key: str, *, least: float, most: float) -> float:
+        value = self.value[key]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or not least <= float(value) <= most
+        ):
+            raise self.error(key, f"must be a number from {least:g} to {most:g}")
         return float(value)
 
     def boolean(self, key: str) -> bool:
@@ -420,7 +434,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
     )
     version = data["profile_version"]
     if isinstance(version, bool) or version not in PROFILE_VERSIONS:
-        raise root.error("profile_version", "this loader reads profile versions 1 and 2")
+        raise root.error("profile_version", "this loader reads profile versions 1, 2 and 3")
     if version == 1 and "extension_failures" in data:
         # Version 1 has no such list: it is refused as any other unknown key is.
         raise root.error("extension_failures", "unknown key")
@@ -448,9 +462,17 @@ def parse_profile(text: str, *, source: str) -> Profile:
         raise retry.error("retry_statuses", "must be a list of HTTP statuses from 400 to 599")
 
     budgets = root.table("time_budgets")
+    budget_optional: tuple[str, ...] = (
+        ("record_seconds", "recovery_seconds") if version >= 3 else ("record_seconds",)
+    )
     budgets.only(
         ("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"),
-        optional=("record_seconds",),
+        optional=budget_optional,
+    )
+    recovery_seconds = (
+        budgets.number_between("recovery_seconds", least=0.0, most=MAX_RECOVERY_SECONDS)
+        if "recovery_seconds" in budgets.value
+        else 0.0
     )
     record_source = _source(root, "record_source", several=False)
     log_source = _source(root, "log_source", several=True)
@@ -507,6 +529,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
             provider_timeout_seconds=budgets.number("provider_timeout_seconds"),
             isolation_extra_latency_seconds=budgets.number("isolation_extra_latency_seconds"),
             record_seconds=record_seconds,
+            recovery_seconds=recovery_seconds,
         ),
         features=Features(
             response_cache=features.boolean("response_cache"),
