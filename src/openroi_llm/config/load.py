@@ -451,9 +451,9 @@ class _Reader:
         return found
 
     def _all_different(self, credentials: list[_Credential]) -> None:
-        """No credential value is shared between tenants, or between client and upstream.
+        """No client credential value is shared between tenants, listed twice, or used upstream.
 
-        A tenant may use one upstream value for several of its models.
+        Upstream credential values may be reused across models and across tenants (ADR-028).
         """
         first: dict[bytes, _Credential] = {}
         for credential in credentials:
@@ -461,7 +461,7 @@ class _Reader:
             if earlier is None:
                 first[credential.digest] = credential
                 continue
-            if credential.upstream and earlier.upstream and credential.tenant == earlier.tenant:
+            if credential.upstream and earlier.upstream:
                 continue
             self._fail(
                 credential.where,
