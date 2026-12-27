@@ -12,6 +12,7 @@ from openroi_llm_conformance.profile import (
     ModelMapping,
     ProfileError,
     RateLimit,
+    SharedModel,
     Source,
     Tenant,
     load_profile,
@@ -85,9 +86,10 @@ def test_a_valid_profile_loads() -> None:
     profile = parse_profile(VALID, source="profile.toml")
 
     assert profile.version == 1
-    assert PROFILE_VERSION == 2
-    assert PROFILE_VERSIONS == (1, 2)
+    assert PROFILE_VERSION == 3
+    assert PROFILE_VERSIONS == (1, 2, 3)
     assert profile.extension_failures == ()
+    assert profile.time_budgets.recovery_seconds == 0.0
     assert profile.name == "a-gateway"
     assert profile.target_base_url == "http://127.0.0.1:8080/v1"
     assert (profile.provider_host, profile.provider_port, profile.attacker_port) == (
@@ -208,7 +210,7 @@ def test_a_credential_that_is_not_synthetic_is_refused_and_not_repeated(
 @pytest.mark.parametrize(
     ("old", "new", "where"),
     [
-        ("profile_version = 1", "profile_version = 3", "profile_version"),
+        ("profile_version = 1", "profile_version = 4", "profile_version"),
         ("profile_version = 1", "profile_version = 0", "profile_version"),
         ("profile_version = 1", "profile_version = true", "profile_version"),
         ('name = "a-gateway"', "", "name"),
@@ -678,3 +680,180 @@ def test_the_list_must_hold_at_least_one_entry(value: str) -> None:
     error = _error(VALID_2.replace("[target]", f"extension_failures = {value}\n\n[target]"))
 
     assert error.where.startswith("extension_failures")
+
+
+# Version 3: recovery_seconds in time_budgets.
+
+VALID_3 = VALID.replace("profile_version = 1", "profile_version = 3")
+
+
+def test_a_version_3_profile_defaults_recovery_seconds_to_zero() -> None:
+    profile = parse_profile(VALID_3, source="profile.toml")
+
+    assert profile.version == 3
+    assert profile.time_budgets.recovery_seconds == 0.0
+
+
+@pytest.mark.parametrize("value", ["0", "0.0", "0.25", "30", "60", "60.0"])
+def test_a_version_3_profile_accepts_recovery_seconds_from_0_to_60(value: str) -> None:
+    text = VALID_3.replace(
+        "isolation_extra_latency_seconds = 0.5",
+        f"isolation_extra_latency_seconds = 0.5\nrecovery_seconds = {value}",
+    )
+    profile = parse_profile(text, source="profile.toml")
+
+    assert profile.time_budgets.recovery_seconds == float(value)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_older_profiles_refuse_recovery_seconds(version: int) -> None:
+    text = VALID.replace("profile_version = 1", f"profile_version = {version}").replace(
+        "isolation_extra_latency_seconds = 0.5",
+        "isolation_extra_latency_seconds = 0.5\nrecovery_seconds = 5.0",
+    )
+    error = _error(text)
+
+    assert error.where == "time_budgets.recovery_seconds"
+    assert error.detail == "unknown key"
+
+
+@pytest.mark.parametrize("value", ["-0.01", "-1", "60.01", "120", "true", '"5"', "inf", "nan"])
+def test_recovery_seconds_outside_0_to_60_is_refused(value: str) -> None:
+    text = VALID_3.replace(
+        "isolation_extra_latency_seconds = 0.5",
+        f"isolation_extra_latency_seconds = 0.5\nrecovery_seconds = {value}",
+    )
+    error = _error(text)
+
+    assert error.where == "time_budgets.recovery_seconds"
+    assert "from 0 to 60" in error.detail
+
+
+# Version 3: [shared_model].
+
+SHARED_MODEL = """
+[shared_model]
+client = "conformance/shared-chat"
+upstream_credential = "sk-conf-upstream-shared"
+"""
+
+
+def test_a_version_3_profile_without_shared_model_has_none() -> None:
+    profile = parse_profile(VALID_3, source="profile.toml")
+
+    assert profile.shared_model is None
+
+
+def test_a_version_3_profile_declares_a_shared_model_defaulting_upstream_to_chat_basic() -> None:
+    profile = parse_profile(VALID_3 + SHARED_MODEL, source="profile.toml")
+
+    assert profile.shared_model == SharedModel(
+        client_model="conformance/shared-chat",
+        upstream_credential="sk-conf-upstream-shared",
+        upstream_model="chat-basic",
+    )
+
+
+def test_a_shared_model_may_declare_a_custom_upstream_name() -> None:
+    text = VALID_3 + SHARED_MODEL + 'upstream = "provider-shared-chat"\n'
+    profile = parse_profile(text, source="profile.toml")
+
+    assert profile.shared_model == SharedModel(
+        client_model="conformance/shared-chat",
+        upstream_credential="sk-conf-upstream-shared",
+        upstream_model="provider-shared-chat",
+    )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_older_profiles_refuse_shared_model(version: int) -> None:
+    text = VALID.replace("profile_version = 1", f"profile_version = {version}") + SHARED_MODEL
+    error = _error(text)
+
+    assert error.where == "shared_model"
+    assert error.detail == "unknown key"
+
+
+def test_a_shared_model_credential_that_is_not_synthetic_is_refused_and_not_repeated() -> None:
+    real = "sk-" + "live-" + "9f8e7d6c" * 5
+    text = VALID_3 + SHARED_MODEL.replace("sk-conf-upstream-shared", real)
+    error = _error(text)
+
+    assert error.where == "shared_model.upstream_credential"
+    assert "never holds a real credential" in error.detail
+    assert real not in str(error)
+
+
+@pytest.mark.parametrize(
+    ("extra", "where", "detail"),
+    [
+        # Repeats another credential in the profile.
+        (
+            SHARED_MODEL.replace("sk-conf-upstream-shared", "sk-conf-t1-a"),
+            "shared_model.upstream_credential",
+            "must be different from all the others",
+        ),
+        (
+            SHARED_MODEL.replace("sk-conf-upstream-shared", "sk-conf-client-b"),
+            "shared_model.upstream_credential",
+            "must be different from all the others",
+        ),
+        (
+            EXTENSION_FAILURES
+            + SHARED_MODEL.replace("sk-conf-upstream-shared", "sk-conf-upstream-step-open"),
+            "shared_model.upstream_credential",
+            "must be different from all the others",
+        ),
+        # Client model also in [models].
+        (
+            SHARED_MODEL.replace("conformance/shared-chat", "conformance/chat-basic"),
+            "shared_model.client",
+            "must not also be a key of models",
+        ),
+        # Upstream model name already mapped to a non-chat-basic case.
+        (
+            SHARED_MODEL + 'upstream = "upstream-7"\n',
+            "shared_model.upstream",
+            "cannot select two different cases",
+        ),
+        # Shape, missing or unknown keys.
+        (
+            '[shared_model]\nupstream_credential = "sk-conf-upstream-shared"\n',
+            "shared_model.client",
+            "is required",
+        ),
+        (
+            '[shared_model]\nclient = "conformance/shared-chat"\n',
+            "shared_model.upstream_credential",
+            "is required",
+        ),
+        (
+            SHARED_MODEL + 'case = "chat-basic"\n',
+            "shared_model.case",
+            "unknown key",
+        ),
+        (
+            SHARED_MODEL.replace('"conformance/shared-chat"', '""'),
+            "shared_model.client",
+            "non-empty string",
+        ),
+        (
+            SHARED_MODEL + 'upstream = ""\n',
+            "shared_model.upstream",
+            "non-empty string",
+        ),
+    ],
+)
+def test_shared_model_fields_are_checked(extra: str, where: str, detail: str) -> None:
+    error = _error(VALID_3 + extra)
+
+    assert error.where == where
+    assert detail in error.detail
+
+
+@pytest.mark.parametrize("value", ["3", '"shared"', "[]"])
+def test_shared_model_must_be_a_table(value: str) -> None:
+    error = _error(VALID_3.replace("[target]", f"shared_model = {value}\n\n[target]"))
+
+    assert error.where == "shared_model"
+    assert "must be a table" in error.detail

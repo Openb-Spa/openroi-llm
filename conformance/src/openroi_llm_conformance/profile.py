@@ -1,4 +1,4 @@
-"""Target profile, versions 1 and 2.
+"""Target profile, versions 1, 2 and 3.
 
 A profile is a TOML file that declares how to reach the gateway under test and
 what it claims: its tenants and their credentials, its model mapping, its
@@ -6,9 +6,9 @@ retry policy, its time budgets and its optional features.
 
 Version 2 is version 1 plus an optional list, ``extension_failures``: tenants
 whose calls the operator has configured to fail in one step that runs before
-the provider is called. They are apart from ``tenants``, so the preflight and
-the cases that do not judge them never use them. A version 1 profile loads as
-before, and refuses the list.
+the provider is called. Version 3 adds ``time_budgets.recovery_seconds`` and
+an optional ``shared_model`` table. Older profiles load as before, and refuse
+the keys added by newer versions.
 
 The loader is strict. An unknown key is an error, and so is a credential that
 is not one of the suite's synthetic ``sk-conf-`` keys: a profile can therefore
@@ -16,6 +16,7 @@ never hold a real secret.
 """
 
 import hashlib
+import math
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -26,15 +27,17 @@ from urllib.parse import urlsplit
 
 from openroi_llm_conformance.recordings.check import is_synthetic_key
 
-PROFILE_VERSION = 2
+PROFILE_VERSION = 3
 """The newest version this loader reads."""
-PROFILE_VERSIONS = (1, 2)
+PROFILE_VERSIONS = (1, 2, 3)
 """Every version this loader reads."""
+MAX_RECOVERY_SECONDS = 60.0
 
 type FailureMode = Literal["closed", "open"]
 
 FAILURE_MODES: tuple[str, ...] = ("closed", "open")
 DEFAULT_CLOSED_STATUS = 503
+SHARED_MODEL_CASE = "chat-basic"
 
 # In version 1 the record source and the log source are files, and nothing else.
 type SourceKind = Literal["file"]
@@ -97,6 +100,15 @@ class ModelMapping:
 
 
 @dataclass(frozen=True, slots=True)
+class SharedModel:
+    """A client model every tenant may call, served with one upstream credential."""
+
+    client_model: str
+    upstream_credential: str
+    upstream_model: str = SHARED_MODEL_CASE
+
+
+@dataclass(frozen=True, slots=True)
 class RetryPolicy:
     """What the target declares about retries. ``max_attempts`` counts the first try."""
 
@@ -121,6 +133,7 @@ class TimeBudgets:
     provider_timeout_seconds: float
     isolation_extra_latency_seconds: float
     record_seconds: float | None = None
+    recovery_seconds: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +195,8 @@ class Profile:
     """Provider status -> the status the target declares it answers with. Others pass through."""
     extension_failures: tuple[ExtensionFailure, ...] = ()
     """Version 2: the tenants whose calls fail in a step. Empty in version 1."""
+    shared_model: SharedModel | None = None
+    """Version 3: a client model every tenant calls with one shared upstream credential."""
 
     def declared_status(self, provider_status: int) -> int:
         """The status the target declares for a provider error of ``provider_status``."""
@@ -234,6 +249,17 @@ class _Table:
         value = self.value[key]
         if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
             raise self.error(key, "must be a number greater than zero")
+        return float(value)
+
+    def number_between(self, key: str, *, least: float, most: float) -> float:
+        value = self.value[key]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or not least <= float(value) <= most
+        ):
+            raise self.error(key, f"must be a number from {least:g} to {most:g}")
         return float(value)
 
     def boolean(self, key: str) -> bool:
@@ -316,13 +342,16 @@ class _Identities:
         credentials = [table.credential("client_credential")]
         credentials.extend(table.credential("upstream_credentials", item) for item in upstream_raw)
         for credential in credentials:
-            if credential in self._credentials:
-                raise table.error(
-                    "upstream_credentials",
-                    "every credential of a profile must be different from all the others",
-                )
-            self._credentials.add(credential)
+            self.remember_credential(table, "upstream_credentials", credential)
         return Tenant(name, credentials[0], tuple(credentials[1:]))
+
+    def remember_credential(self, table: _Table, key: str, credential: str) -> None:
+        if credential in self._credentials:
+            raise table.error(
+                key,
+                "every credential of a profile must be different from all the others",
+            )
+        self._credentials.add(credential)
 
 
 def _tenants(root: _Table, identities: _Identities) -> tuple[Tenant, ...]:
@@ -396,6 +425,32 @@ def _models(root: _Table) -> tuple[ModelMapping, ...]:
     return tuple(mappings)
 
 
+def _shared_model(
+    root: _Table, identities: _Identities, models: tuple[ModelMapping, ...]
+) -> SharedModel | None:
+    """The ``shared_model`` table of version 3. Absent means none."""
+    if "shared_model" not in root.value:
+        return None
+    table = root.table("shared_model")
+    table.only(("client", "upstream_credential"), optional=("upstream",))
+    client_model = table.text("client")
+    if any(mapping.client_model == client_model for mapping in models):
+        raise table.error("client", "must not also be a key of models")
+    credential = table.credential("upstream_credential")
+    identities.remember_credential(table, "upstream_credential", credential)
+    upstream_model = table.text("upstream") if "upstream" in table.value else SHARED_MODEL_CASE
+    for mapping in models:
+        if mapping.upstream_model == upstream_model and mapping.case != SHARED_MODEL_CASE:
+            raise table.error(
+                "upstream", "an upstream model name cannot select two different cases"
+            )
+    return SharedModel(
+        client_model=client_model,
+        upstream_credential=credential,
+        upstream_model=upstream_model,
+    )
+
+
 def parse_profile(text: str, *, source: str) -> Profile:
     """Build a ``Profile`` from TOML text. ``source`` names the file in errors."""
     try:
@@ -416,14 +471,23 @@ def parse_profile(text: str, *, source: str) -> Profile:
             "time_budgets",
             "features",
         ),
-        optional=("record_source", "log_source", "usage", "errors", "extension_failures"),
+        optional=(
+            "record_source",
+            "log_source",
+            "usage",
+            "errors",
+            "extension_failures",
+            "shared_model",
+        ),
     )
     version = data["profile_version"]
     if isinstance(version, bool) or version not in PROFILE_VERSIONS:
-        raise root.error("profile_version", "this loader reads profile versions 1 and 2")
+        raise root.error("profile_version", "this loader reads profile versions 1, 2 and 3")
     if version == 1 and "extension_failures" in data:
         # Version 1 has no such list: it is refused as any other unknown key is.
         raise root.error("extension_failures", "unknown key")
+    if version < 3 and "shared_model" in data:
+        raise root.error("shared_model", "unknown key")
 
     target = root.table("target")
     target.only(("base_url",))
@@ -448,9 +512,17 @@ def parse_profile(text: str, *, source: str) -> Profile:
         raise retry.error("retry_statuses", "must be a list of HTTP statuses from 400 to 599")
 
     budgets = root.table("time_budgets")
+    budget_optional: tuple[str, ...] = (
+        ("record_seconds", "recovery_seconds") if version >= 3 else ("record_seconds",)
+    )
     budgets.only(
         ("request_seconds", "provider_timeout_seconds", "isolation_extra_latency_seconds"),
-        optional=("record_seconds",),
+        optional=budget_optional,
+    )
+    recovery_seconds = (
+        budgets.number_between("recovery_seconds", least=0.0, most=MAX_RECOVERY_SECONDS)
+        if "recovery_seconds" in budgets.value
+        else 0.0
     )
     record_source = _source(root, "record_source", several=False)
     log_source = _source(root, "log_source", several=True)
@@ -484,9 +556,11 @@ def parse_profile(text: str, *, source: str) -> Profile:
             window_seconds=limit.number("window_seconds"),
         )
 
+    models = _models(root)
     identities = _Identities()
     tenants = _tenants(root, identities)
     extension_failures = _extension_failures(root, identities)
+    shared_model = _shared_model(root, identities, models)
 
     return Profile(
         version=version,
@@ -497,7 +571,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
         attacker_port=attacker_port,
         corpus_provider=corpus.text("provider"),
         tenants=tenants,
-        models=_models(root),
+        models=models,
         retry=RetryPolicy(
             max_attempts=retry.integer("max_attempts", least=1, most=100),
             retry_statuses=tuple(cast(list[int], statuses_raw)),
@@ -507,6 +581,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
             provider_timeout_seconds=budgets.number("provider_timeout_seconds"),
             isolation_extra_latency_seconds=budgets.number("isolation_extra_latency_seconds"),
             record_seconds=record_seconds,
+            recovery_seconds=recovery_seconds,
         ),
         features=Features(
             response_cache=features.boolean("response_cache"),
@@ -518,6 +593,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
         usage_normalization=usage_normalization,
         error_statuses=_error_statuses(root),
         extension_failures=extension_failures,
+        shared_model=shared_model,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
 

@@ -1,5 +1,5 @@
 """The engine against the conformance suite of spec 001 (spec 002, implementation plan
-step 10; spec 003, implementation plan step 9).
+step 10; spec 003, implementation plan step 9; spec 004, implementation plan step 6).
 
 The engine runs as it does in production, ``python -m openroi_llm serve``, with a
 copy of its configuration in a temporary directory, and the suite runs as its own
@@ -52,6 +52,7 @@ ENVIRON = {
     "CONFORMANCE_UPSTREAM_A": "sk-conf-upstream-a",
     "CONFORMANCE_CLIENT_B": "sk-conf-client-b",
     "CONFORMANCE_UPSTREAM_B": "sk-conf-upstream-b",
+    "CONFORMANCE_UPSTREAM_SHARED": "sk-conf-upstream-shared",
     "CONFORMANCE_CLIENT_STEP_CLOSED": "sk-conf-client-step-closed",
     "CONFORMANCE_UPSTREAM_STEP_CLOSED": "sk-conf-upstream-step-closed",
     "CONFORMANCE_CLIENT_STEP_OPEN": "sk-conf-client-step-open",
@@ -200,6 +201,11 @@ def test_the_engine_passes_the_conformance_suite(tmp_path: Path, run: Run) -> No
     assert {result for case, result in results.items() if case not in run.not_applicable} == {
         "pass"
     }, summary
+    assert report["report_version"] == 2
+    assert report["catalog_version"] == 3
+    assert report["sharing_tested"] is True
+    assert report["carry_over"] == []
+    assert report["summary"]["pass"] == (23 if run.with_steps else 21)
     assert report["summary"]["fail"] == report["summary"]["not_verifiable"] == 0
     # ERR-6 has two levels: both pass with steps, and neither applies without them.
     err_6 = [case["result"] for case in report["cases"] if case["id"] == "ERR-6"]

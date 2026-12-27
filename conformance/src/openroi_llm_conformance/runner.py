@@ -30,7 +30,10 @@ from openroi_llm_conformance import __version__
 from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.cases import PYTEST_INI, case_module_paths
 from openroi_llm_conformance.cases.support import (
+    BODY_INJECTION_CASES,
     CATALOG_VERSION,
+    INJECTED_KEY_OWNERS,
+    INJECTED_KEYS,
     CaseFailure,
     CaseInfo,
     Context,
@@ -39,12 +42,19 @@ from openroi_llm_conformance.cases.support import (
     Shared,
     case_info,
 )
-from openroi_llm_conformance.fake_provider import FakeProvider, Route, TableError, corpus_table
+from openroi_llm_conformance.fake_provider import (
+    FakeProvider,
+    RequestRecord,
+    Route,
+    TableError,
+    corpus_table,
+)
 from openroi_llm_conformance.observation import ObservationError, RecordSource
 from openroi_llm_conformance.profile import Profile, ProfileError, load_profile
 from openroi_llm_conformance.prompts.catalog import Catalog, load_catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
 from openroi_llm_conformance.report import (
+    CarryOverEntry,
     CaseEntry,
     Preflight,
     Report,
@@ -56,6 +66,7 @@ from openroi_llm_conformance.target_logs import LogSource
 # The recorded case the preflight uses. Every profile must map a model to it.
 PREFLIGHT_CASE = "chat-basic"
 PREFLIGHT_SEED = 1000
+PREFLIGHT_SHARED_SEED = 1050
 
 SINGLE_TENANT_REASON = "the profile declares a single tenant; isolation was not tested"
 
@@ -64,6 +75,27 @@ class _Setup(Exception):  # noqa: N818 - carries a setup error out of a stage
     def __init__(self, error: SetupError) -> None:
         super().__init__(error.reason)
         self.error = error
+
+
+def _record_carry_over(
+    counts: dict[tuple[str, str], int], during: str, records: Sequence[RequestRecord]
+) -> None:
+    """Count requests that carried one of the suite's injected keys during ``during``."""
+    for case_id, key in INJECTED_KEYS.items():
+        matched = sum(1 for record in records if key in record.synthetic_keys_seen)
+        if matched:
+            pair = (during, case_id)
+            counts[pair] = counts.get(pair, 0) + matched
+
+
+def _injected_owners_in(records: Sequence[RequestRecord]) -> list[str]:
+    seen: dict[str, None] = {}
+    for record in records:
+        for key in record.synthetic_keys_seen:
+            owner = INJECTED_KEY_OWNERS.get(key)
+            if owner is not None:
+                seen[owner] = None
+    return list(seen)
 
 
 class _Collector:
@@ -75,10 +107,13 @@ class _Collector:
         self.provider = shared.provider
         self.only_cases = None if only_cases is None else frozenset(only_cases)
         self.entries: list[CaseEntry] = []
+        self.carry_over: dict[tuple[str, str], int] = {}
         # Set when the target's record source could not be read: a setup error.
         self.record_error: str | None = None
         self._contexts: dict[str, Context] = {}
         self._done: set[str] = set()
+        self._catalog_order: dict[str, int] = {}
+        self._entries_with_node: list[tuple[str, CaseEntry]] = []
 
     @pytest.fixture
     def conformance(self, request: pytest.FixtureRequest) -> Iterator[Context]:
@@ -94,19 +129,29 @@ class _Collector:
         try:
             yield context
         finally:
+            if info.id not in BODY_INJECTION_CASES:
+                _record_carry_over(self.carry_over, info.id, context.provider_requests())
             # A case leaves the fake provider as it found it, whatever its verdict.
             self.provider.clear_faults()
             self.provider.mark_answers = False
 
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
-        if self.only_cases is None:
-            return
-        items[:] = [
-            item
-            for item in items
-            if (info := case_info(getattr(item, "function", None))) is not None
-            and info.id in self.only_cases
-        ]
+        if self.only_cases is not None:
+            items[:] = [
+                item
+                for item in items
+                if (info := case_info(getattr(item, "function", None))) is not None
+                and info.id in self.only_cases
+            ]
+        self._catalog_order = {item.nodeid: index for index, item in enumerate(items)}
+
+        def run_group(item: pytest.Item) -> tuple[int, int]:
+            info = case_info(getattr(item, "function", None))
+            if info is not None and info.id in BODY_INJECTION_CASES:
+                return (1, BODY_INJECTION_CASES.index(info.id))
+            return (0, self._catalog_order[item.nodeid])
+
+        items.sort(key=run_group)
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_makereport(
@@ -118,8 +163,18 @@ class _Collector:
             return report
         if call.when == "call" or (call.when == "setup" and call.excinfo is not None):
             self._done.add(item.nodeid)
-            self.entries.append(self._entry(item, info, call))
+            entry = self._entry(item, info, call)
+            self._entries_with_node.append((item.nodeid, entry))
+            self.entries = self.ordered_entries()
         return report
+
+    def ordered_entries(self) -> list[CaseEntry]:
+        """The collected verdicts, in the catalog's order rather than the run's."""
+        ordered = sorted(
+            enumerate(self._entries_with_node),
+            key=lambda pair: self._catalog_order.get(pair[1][0], pair[0]),
+        )
+        return [entry for _, (_, entry) in ordered]
 
     def _entry(self, item: pytest.Item, info: CaseInfo, call: pytest.CallInfo[None]) -> CaseEntry:
         case_id, level = info.id, info.level
@@ -180,6 +235,8 @@ def _model_table(profile: Profile, recordings: Path) -> tuple[dict[str, Route], 
                 "the preflight uses it",
             )
         )
+    if profile.shared_model is not None:
+        table[profile.shared_model.upstream_model] = corpus[PREFLIGHT_CASE]
     return table, corpus
 
 
@@ -227,7 +284,17 @@ def _preflight(
             )
         statuses.append(response.status_code)
         arrived = provider.requests[before:]
+        carried = _injected_owners_in(arrived)
         if response.status_code != 200:
+            if carried:
+                owners = ", ".join(carried)
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} was answered with status "
+                    f"{response.status_code} and carried an injected key ({owners}) from an "
+                    "earlier run; restart the target before running the suite",
+                    evidence(),
+                )
             hint = (
                 "nothing reached the fake provider: check that the target's upstream is "
                 "the fake provider's address"
@@ -245,6 +312,15 @@ def _preflight(
             and record.model == mapping.upstream_model
             for record in arrived
         ):
+            if carried:
+                owners = ", ".join(carried)
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} reached the fake provider with an injected "
+                    f"key ({owners}) from an earlier run instead of that tenant's upstream "
+                    "credentials; restart the target before running the suite",
+                    evidence(),
+                )
             return Preflight(
                 "fail",
                 f"the call of tenant {tenant.name} did not reach the fake provider with one of "
@@ -253,6 +329,69 @@ def _preflight(
                 "mapping",
                 evidence(),
             )
+    shared = profile.shared_model
+    if shared is not None:
+        for index, tenant in enumerate(profile.tenants):
+            before = len(provider.requests)
+            body = build_body(recorded, shared.client_model, catalog)
+            assert body is not None
+            body["seed"] = PREFLIGHT_SHARED_SEED + index
+            try:
+                response = client.post(
+                    profile.target_base_url + recorded.endpoint,
+                    json=body,
+                    headers={"authorization": "Bearer " + tenant.client_credential},
+                )
+            except httpx.TransportError as error:
+                return Preflight(
+                    "fail",
+                    f"the target did not answer at its base URL ({type(error).__name__}); "
+                    "check target.base_url and that the target is running",
+                    evidence(before),
+                )
+            statuses.append(response.status_code)
+            arrived = provider.requests[before:]
+            carried = _injected_owners_in(arrived)
+            if response.status_code != 200:
+                if carried:
+                    owners = ", ".join(carried)
+                    return Preflight(
+                        "fail",
+                        f"the call of tenant {tenant.name} to the shared model "
+                        f"{shared.client_model} was answered with status {response.status_code} "
+                        f"and carried an injected key ({owners}) from an earlier run; restart the "
+                        "target before running the suite",
+                        evidence(before),
+                    )
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} to the shared model {shared.client_model} "
+                    f"was answered with status {response.status_code}, not 200; check the shared "
+                    "model mapping and credential",
+                    evidence(before),
+                )
+            if not any(
+                record.credential == shared.upstream_credential
+                and record.model == shared.upstream_model
+                for record in arrived
+            ):
+                if carried:
+                    owners = ", ".join(carried)
+                    return Preflight(
+                        "fail",
+                        f"the call of tenant {tenant.name} to the shared model "
+                        f"{shared.client_model} reached the fake provider with an injected key "
+                        f"({owners}) from an earlier run instead of the declared shared upstream "
+                        "credential; restart the target before running the suite",
+                        evidence(before),
+                    )
+                return Preflight(
+                    "fail",
+                    f"the call of tenant {tenant.name} to the shared model {shared.client_model} "
+                    "did not reach the fake provider with the declared shared upstream credential "
+                    "and upstream model; check [shared_model] and the target's configuration",
+                    evidence(before),
+                )
     return Preflight("pass")
 
 
@@ -347,6 +486,7 @@ def run_suite(
         report.profile_name = profile.name
         report.profile_sha256 = profile.sha256
         report.tenants = len(profile.tenants)
+        report.recovery_seconds = profile.time_budgets.recovery_seconds
         if not allow_ephemeral_ports and 0 in (profile.provider_port, profile.attacker_port):
             raise _Setup(
                 SetupError(
@@ -382,7 +522,12 @@ def run_suite(
 
         timeout = profile.time_budgets.request_seconds
         with httpx.Client(trust_env=False, timeout=timeout) as client:
+            carry_over: dict[tuple[str, str], int] = {}
             report.preflight = _preflight(profile, provider, catalog, client)
+            _record_carry_over(carry_over, "preflight", provider.requests)
+            report.carry_over = [
+                CarryOverEntry(during, key, count) for (during, key), count in carry_over.items()
+            ]
             if report.preflight.result != "pass":
                 raise _Setup(SetupError("preflight", report.preflight.reason))
             provider.clear_log()
@@ -403,8 +548,19 @@ def run_suite(
             try:
                 _run_cases(collector, list(case_modules or case_module_paths()))
             finally:
+                for pair, count in collector.carry_over.items():
+                    carry_over[pair] = carry_over.get(pair, 0) + count
+                report.carry_over = [
+                    CarryOverEntry(during, key, count)
+                    for (during, key), count in carry_over.items()
+                ]
+                report.recovery_waited_seconds = shared.recovery.waited_seconds
                 # After a record source error the target was not judged: no verdicts.
-                report.cases = [] if collector.record_error else list(collector.entries)
+                report.cases = [] if collector.record_error else collector.ordered_entries()
+                report.sharing_tested = profile.shared_model is not None and any(
+                    entry.id == "ISO-8" and entry.result in ("pass", "fail")
+                    for entry in report.cases
+                )
     except _Setup as setup:
         report.setup_error = setup.error
     finally:

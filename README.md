@@ -85,7 +85,7 @@ openroi_llm:
     max_connections: 100                   # per tenant and provider origin
 ```
 
-No credential is shared between tenants: the values of these variables must all differ, or the engine does not start. The test `tests/test_readme.py` loads this example, so it stays valid. Every key is described in the spec's configuration section.
+Client credentials are never shared across tenants or used as upstream credentials (or the engine does not start); tenants may share an upstream credential. The test `tests/test_readme.py` loads this example, so it stays valid. Every key is described in the spec's configuration section.
 
 ### Steps
 

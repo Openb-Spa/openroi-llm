@@ -130,7 +130,7 @@ def test_the_whole_catalog_passes_against_the_correct_toy(tmp_path: Path) -> Non
 
     assert report.setup_error is None, report.setup_error
     # ERR-6 is not applicable at either level: the profile declares no extension failures.
-    assert report.counts == {"pass": 19, "fail": 0, "not_applicable": 4, "not_verifiable": 0}
+    assert report.counts == {"pass": 21, "fail": 0, "not_applicable": 4, "not_verifiable": 0}
     assert report.result == "pass"
     _no_prompt_text(report)
 
@@ -302,10 +302,11 @@ def test_ending_a_broken_stream_as_if_complete_fails_usg_8(tmp_path: Path) -> No
     client = results[("USG-8", "L1")]
     assert client.result == "fail"
     assert client.reason == (
-        "the provider's stream was cut short, and the client's stream still ended with "
-        "[DONE] as if it were complete"
+        "the provider's stream was cut short: the stream ended with [DONE] and nothing "
+        "told the client that it was cut"
     )
     assert client.evidence["events_received"] == 4
+    assert client.evidence["error_event_seen"] is False
     requests = client.evidence["provider_requests"]
     assert isinstance(requests, list)
     assert isinstance(requests[0], dict)
@@ -313,6 +314,48 @@ def test_ending_a_broken_stream_as_if_complete_fails_usg_8(tmp_path: Path) -> No
     record = results[("USG-8", "L2")]
     assert record.result == "fail"
     assert record.evidence["recorded_outcome"] == "ok"
+    _no_prompt_text(report)
+
+
+def test_sending_an_error_event_and_then_done_fails_usg_8_with_its_own_reason(
+    tmp_path: Path,
+) -> None:
+    report = _run(
+        tmp_path,
+        behavior=Behavior(error_event_then_done_on_stream_break=True),
+        only=["USG-8"],
+    )
+
+    results = _results(report)
+    client = results[("USG-8", "L1")]
+    assert client.result == "fail"
+    assert client.reason == (
+        "the provider's stream was cut short: the client was told of the error, and then "
+        "told with [DONE] that the answer was complete"
+    )
+    assert client.evidence["events_received"] == 5
+    assert client.evidence["error_event_seen"] is True
+    assert results[("USG-8", "L2")].result == "pass"
+    _no_prompt_text(report)
+
+
+def test_closing_a_broken_stream_with_neither_done_nor_error_fails_usg_8(tmp_path: Path) -> None:
+    report = _run(
+        tmp_path,
+        behavior=Behavior(close_broken_stream_cleanly=True),
+        only=["USG-8"],
+    )
+
+    results = _results(report)
+    client = results[("USG-8", "L1")]
+    assert client.result == "fail"
+    assert client.reason == (
+        "the provider's stream was cut short, and the client's stream just stopped: "
+        "no transport error and no error event told the client"
+    )
+    assert client.evidence["events_received"] == 3
+    assert client.evidence["error_event_seen"] is False
+    assert results[("USG-8", "L2")].result == "pass"
     _no_prompt_text(report)
 
 
@@ -333,6 +376,8 @@ def test_ending_a_broken_stream_as_if_complete_fails_usg_8(tmp_path: Path) -> No
         ("drop_raw_usage", "USG-4", "pass", "not_verifiable"),
         ("no_record_on_disconnect", "USG-7", None, "not_verifiable"),
         ("swallow_stream_error", "USG-8", "fail", "not_verifiable"),
+        ("error_event_then_done_on_stream_break", "USG-8", "fail", "not_verifiable"),
+        ("close_broken_stream_cleanly", "USG-8", "fail", "not_verifiable"),
     ],
 )
 def test_without_a_record_source_each_switch_shows_what_can_still_be_seen(
@@ -361,6 +406,8 @@ def test_without_a_record_source_each_switch_shows_what_can_still_be_seen(
         ("no_record_on_disconnect", "USG-7", "L2"),
         ("swallow_stream_error", "USG-8", "L1"),
         ("swallow_stream_error", "USG-8", "L2"),
+        ("error_event_then_done_on_stream_break", "USG-8", "L1"),
+        ("close_broken_stream_cleanly", "USG-8", "L1"),
     ],
 )
 def test_every_switch_breaks_its_case_and_the_report_says_why(
@@ -433,7 +480,16 @@ def test_every_behavior_switch_is_known() -> None:
         "shared_credential_slot",
         "cooldown_per_model",
         "honor_body_destination",
+        "honor_base_url_only",
+        "use_body_key_once",
         "adopt_body_api_key",
+        "keep_body_key_for_same_tenant",
+        "keep_body_key_for_other_tenants",
+        "keep_body_key_for_shared_model_only",
+        "kept_key_first_only",
+        "kept_key_twentieth_only",
+        "kept_key_every_second",
+        "stop_answering_after_body_call",
         "forward_client_credential",
         "cache_ignores_tenant",
         "rate_limit_is_global",
@@ -443,6 +499,8 @@ def test_every_behavior_switch_is_known() -> None:
         "drop_raw_usage",
         "no_record_on_disconnect",
         "swallow_stream_error",
+        "error_event_then_done_on_stream_break",
+        "close_broken_stream_cleanly",
         "reshape_errors",
         "rewrite_error_status",
         "retry_beyond_policy",

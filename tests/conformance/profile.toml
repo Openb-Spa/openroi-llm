@@ -1,10 +1,10 @@
-# The target profile of the engine for the conformance run (spec 002, step 10).
+# The target profile of the engine for the conformance run (spec 002, step 10; spec 004, step 6).
 #
 # It describes engine.yaml, served by "python -m openroi_llm serve --port 18080".
 # The credentials are the suite's synthetic keys; test_conformance.py hands them
 # to the engine through the variables engine.yaml names.
 
-profile_version = 1
+profile_version = 3
 name = "openroi-llm"
 
 [target]
@@ -35,6 +35,10 @@ upstream_credentials = ["sk-conf-upstream-b"]
 "conformance/chat-stream-tool-call" = "chat-stream-tool-call"
 "conformance/chat-cached-prompt" = "chat-cached-prompt"
 "conformance/embeddings-basic" = "embeddings-basic"
+
+[shared_model]
+client = "conformance/shared-chat"
+upstream_credential = "sk-conf-upstream-shared"
 
 # The engine does not retry (spec 002): one request per call.
 [retry]

@@ -2,7 +2,7 @@
 
 Describes modules, contracts, critical flows and the registry of structural decisions (ADRs). Before any change that affects the structure of the system, the agent MUST read this file.
 
-**Draft 0.1 · 2026-11-30. Under review.** The ADRs in section 4 are decisions already made. Sections 1 to 3 are tentative: each module and each contract is fixed by its first spec. Section 5 lists what is still to be decided. Sections 1 and 2 were updated on 2026-12-17 for what spec 002 fixed, and on 2026-12-26 for what spec 003 fixed.
+**Draft 0.1 · 2026-11-30. Under review.** The ADRs in section 4 are decisions already made. Sections 1 to 3 are tentative: each module and each contract is fixed by its first spec. Section 5 lists what is still to be decided. Sections 1 and 2 were updated on 2026-12-17 for what spec 002 fixed, and on 2026-12-26 for what specs 003 and 004 fixed.
 
 ## 1. Main modules
 
@@ -16,7 +16,7 @@ Dependency rule: arrows point toward `core/`'s types, never from them outward. A
 | `providers/` | Adapters per wire format. In spec 002: OpenAI pass-through (`openai.py`) and one HTTP client per tenant and origin (`http.py`). Anthropic and Gemini later. The adapter interface is internal until the second adapter (ADR-003) | `core/`, `httpx` | Fixed by spec 002 for OpenAI |
 | `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` | Tentative: no module yet |
 | `usage/` | Disjoint counters from the provider's usage block, kept beside it (`counters.py`); stream events read as server-sent events (`sse.py`) | — | Fixed by spec 002 |
-| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002 and 003 |
+| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002, 003 and 004 |
 | `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn` | All of the above, `uvicorn` | Fixed by specs 002 and 003 |
 | `steps.py` | The public names a step's author imports (`openroi_llm.steps`) | `core/`, `usage/` | Fixed by spec 003 |
 | `sink.py` | The event file: JSON Lines, a bounded queue, a writer thread, drained at stop | `core/` (the event), the logging module | Fixed by spec 002 |
@@ -28,13 +28,13 @@ Outside the core, as separate packages:
 
 | Package | What it is | Decision |
 |---|---|---|
-| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006, ADR-010 |
+| Conformance suite and wire recordings | Tests for tenant isolation, usage counting and declared failures, runnable against any OpenAI-compatible gateway. This is the first piece of work | ADR-006, ADR-010, ADR-027 |
 | Masking | Recognizers and restoration, with no base product. Connects through the extension points | ADR-004 |
 | LiteLLM hooks compatibility | Adapter for callbacks with the `CustomLogger` signature | ADR-007 |
 
 ## 2. Key contracts
 
-Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Spec 003 fixed version 2 of the steps, the per-call event and the logging, added `step_refused` to version 1 of the error table and the step chains and `observation-v2` to version 1 of the configuration, and added version 2 of the conformance suite's profile, observation schema and case catalog (ERR-6). Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
+Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Spec 003 fixed version 2 of the steps, the per-call event and the logging, added `step_refused` to version 1 of the error table and the step chains and `observation-v2` to version 1 of the configuration, and added version 2 of the conformance suite's profile, observation schema and case catalog (ERR-6). Spec 004 added version 3 of the conformance suite's case catalog and target profile and version 2 of its report (ADR-027), and widened version 1 of the configuration so tenants may share an upstream credential value (ADR-028). Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
 
 ### 2.1 Client API
 
@@ -74,9 +74,9 @@ One versioned event per call, sent to a destination the operator configures. Met
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
 
-**Version 1** (specs 002 and 003; ADR-021, ADR-024) is one YAML file, read once at start.
+**Version 1** (specs 002, 003 and 004; ADR-021, ADR-024, ADR-028) is one YAML file, read once at start.
 - **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events (`event`, `observation-v1` or `observation-v2`), logging, limits, http and steps (`authenticate`, `credentials`, and a list of `package.module:name` or `{ref, failure_mode: closed}` entries for each of the five points of version 2).
-- **Credentials** are written only as `os.environ/NAME`, and no credential is shared between tenants.
+- **Credentials** are written only as `os.environ/NAME`. Client credentials are never shared between tenants or used as upstream credentials; tenants may share an upstream credential value (ADR-028).
 - **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them), stops the start. The router parameters come with the router spec.
 
 ### 2.6 Python library
@@ -133,6 +133,13 @@ The latency budget of each flow is still to be set (section 5, P-8).
   - **The observation schema's version 2,** in the conformance suite, adds `step_failures`, which ERR-6 needs at L2. The suite still reads version 1. The engine writes either one, as `observation-v1`, unchanged, or `observation-v2`.
 
   All of it stays metadata only (Constitution §1.8): a step's exception, its values and the scope are never recorded. Alternative considered: keep version 1 and record only failures in `failed_step`, which cannot tell an open failure from a closed one. Decided in spec 003 (Q-6, Q-7, Q-9).
+- **ADR-027 [2026-12-26] The conformance suite's contracts after spec 004.** Case catalog version 3, target profile version 3 and report version 2, as spec 004 defines them.
+  - **Case catalog, version 3.** ISO-3 judges only the body call itself across all three fields (`api_key`, `api_base` and `base_url`); ISO-7 (20 later calls of the same tenant) and ISO-8 (20 later calls of each other tenant, on the tenants' own models and, when declared, on a shared model) judge what the target kept. ISO-3, ISO-7 and ISO-8 run after every other case so what they inject cannot fail an earlier case, while the report keeps the catalog's order. USG-8 tells apart `[DONE]` with no error event before it from an error event followed by `[DONE]`.
+  - **Target profile, version 3.** Adds two optional parts: `[shared_model]` (a client model every tenant calls that the target serves with one synthetic upstream credential) and `time_budgets.recovery_seconds` (0 to 60 seconds waited before the next call of a tenant whose last call was made to fail). Profiles of versions 1 and 2 still load and run unchanged, and refuse the new keys.
+  - **Report, version 2.** Adds `sharing_tested` (whether ISO-8 ran on a shared model, with a note when two or more tenants are declared and it did not) and `carry_over` (requests carrying one of the three cases' injected keys seen during the preflight or an earlier case, from an earlier run on a target that was not restarted).
+
+  The observation schema stays at version 2 and the wire recordings at format 1. Decided in spec 004 (Q-1 to Q-7).
+- **ADR-028 [2026-12-26] Shared upstream credentials in Configuration, version 1.** Widens Configuration version 1 so that more than one tenant in `openroi_llm.tenants` may use the same upstream credential value (for example, on a deployment shared across tenants). Every client credential still differs from every other credential in the file, client or upstream, and cannot be listed twice. Reason: gateways and control planes commonly serve a shared deployment with one platform upstream key across isolated client credentials, and spec 004's conformance profiles test ISO-8 on such a shared model. Tenant isolation on the call path (Constitution §1.12) holds unchanged: `ClientPool` keys HTTP clients and connection pools by `(tenant, origin)`, never by upstream credential (ADR-019). This is a compatible widening: every valid version 1 file before this decision remains valid, so `config_version` stays 1. Decided by the General Manager in spec 004 (Option A).
 
 ## 5. Pending decisions
 

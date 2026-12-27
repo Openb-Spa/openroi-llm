@@ -747,11 +747,13 @@ def test_an_upstream_key_that_is_not_a_string(tmp_path: Path) -> None:
     )
 
 
-# No credential value is shared
+# Client credentials are not shared; tenants may share an upstream credential (ADR-028)
 
 
 def _shared(tmp_path: Path, document: dict[str, Any], environ: dict[str, str], where: str) -> str:
     error = refused(tmp_path, document, where, "credentials are not shared", environ)
+    for value in environ.values():
+        assert value not in str(error)
     return error.problem
 
 
@@ -762,22 +764,33 @@ def test_two_tenants_with_the_same_client_value(tmp_path: Path) -> None:
     assert "openroi_llm.tenants[0].client_credentials[0] (TENANT_A_CLIENT_KEY)" in problem
 
 
-def test_two_tenants_with_the_same_variable(tmp_path: Path) -> None:
+def test_two_tenants_may_share_the_same_upstream_variable(tmp_path: Path) -> None:
     document = base()
     document["openroi_llm"]["tenants"][1]["upstream_credentials"]["*"] = (
         "os.environ/TENANT_A_UPSTREAM_KEY"
     )
-    _shared(tmp_path, document, ENVIRON, 'openroi_llm.tenants[1].upstream_credentials["*"]')
+    loaded = load(tmp_path, document)
+    tenant_a, tenant_b = loaded.tenants
+    assert tenant_a.upstream_credential(MODEL_A).same_as(tenant_b.upstream_credential(MODEL_A))
 
 
-def test_two_tenants_with_the_same_upstream_value(tmp_path: Path) -> None:
+def test_two_tenants_may_share_the_same_upstream_value_via_different_variables(
+    tmp_path: Path,
+) -> None:
     environ = {**ENVIRON, "TENANT_B_UPSTREAM_KEY": ENVIRON["TENANT_A_UPSTREAM_KEY"]}
-    _shared(tmp_path, base(), environ, 'openroi_llm.tenants[1].upstream_credentials["*"]')
+    loaded = load(tmp_path, base(), environ=environ)
+    tenant_a, tenant_b = loaded.tenants
+    assert tenant_a.upstream_credential(MODEL_A).same_as(tenant_b.upstream_credential(MODEL_A))
 
 
 def test_a_client_value_used_upstream_by_another_tenant(tmp_path: Path) -> None:
     environ = {**ENVIRON, "TENANT_B_UPSTREAM_KEY": ENVIRON["TENANT_A_CLIENT_KEY"]}
     _shared(tmp_path, base(), environ, 'openroi_llm.tenants[1].upstream_credentials["*"]')
+
+
+def test_an_upstream_value_used_as_a_client_credential_by_another_tenant(tmp_path: Path) -> None:
+    environ = {**ENVIRON, "TENANT_B_CLIENT_KEY": ENVIRON["TENANT_A_UPSTREAM_KEY"]}
+    _shared(tmp_path, base(), environ, "openroi_llm.tenants[1].client_credentials[0]")
 
 
 def test_a_client_value_used_upstream_by_the_same_tenant(tmp_path: Path) -> None:

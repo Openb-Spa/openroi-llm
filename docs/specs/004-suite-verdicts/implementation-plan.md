@@ -1,6 +1,6 @@
 # Implementation plan — 004 Conformance suite: verdicts that tell causes apart
 
-**Status:** Approved by the General Manager on 2026-12-26 (with Option A: shared upstream credentials in Configuration version 1). No source code is written before this plan is approved and committed (PAD §6), nor before spec 003 closes.
+**Status:** Closed on 2026-12-26: steps 0 to 7 executed on branch `feat/004-suite-verdicts`. Approved by the General Manager on 2026-12-26 (with Option A: shared upstream credentials in Configuration version 1). No source code was written before this plan was approved and committed (PAD §6), nor before spec 003 closed.
 
 **Date:** 2026-12-26.
 

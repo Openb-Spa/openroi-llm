@@ -51,11 +51,11 @@ uv run python -m openroi_llm_conformance run --profile my-gateway.toml --recordi
 
 1. its upstream (the provider's base URL) is the fake provider's address from the profile, for example `http://127.0.0.1:18081/v1`;
 2. each tenant in the profile exists, with that client credential and those upstream credentials;
-3. each client model in the profile is sent upstream under the name the profile gives it.
+3. each client model in the profile is sent upstream under the name the profile gives it (and, if `[shared_model]` is declared, every tenant may call that shared client model and the target sends the declared shared upstream credential and model).
 
 The attacker endpoint's address is configured nowhere.
 
-**What a run does:** it loads the profile, starts the fake provider and the attacker endpoint at the declared addresses, runs a **preflight**, runs the cases, stops the servers, writes the report and prints a summary. The preflight sends one plain chat request per tenant and checks that it is answered 200 and reaches the fake provider with that tenant's upstream credential and the mapped model. If it fails, the target is not configured as the profile says, and the run ends as a setup error before any case runs: a wrong profile never shows up as a failed case.
+**What a run does:** it loads the profile, starts the fake provider and the attacker endpoint at the declared addresses, runs a **preflight**, runs the cases, stops the servers, writes the report and prints a summary. The preflight sends one plain chat request per tenant (and, when `[shared_model]` is declared, one call per tenant to the shared model as well) and checks that each is answered 200 and reaches the fake provider with the declared upstream credential and mapped model. If it fails, the target is not configured as the profile says, and the run ends as a setup error before any case runs: a wrong profile never shows up as a failed case.
 
 **Exit codes:**
 
@@ -70,7 +70,7 @@ A setup error names its stage: `profile`, `recordings`, `servers`, `preflight`, 
 ## Levels and results
 
 - **L1 (black box).** Needs only the target's API and an upstream that can point at the fake provider.
-- **L2 (with a record source).** Also reads the target's per-call records, in the observation schema below, and for ERR-5 its log files.
+- **L2 (with a record source).** To be judged at L2, a target needs a per-call record in the observation schema below, written to a file the suite can read (configured as `record_source`), and for ERR-5 its log files (`log_source`).
 
 Each case ends with one result:
 
@@ -83,7 +83,7 @@ Each case ends with one result:
 
 ## Write a target profile
 
-A profile is a TOML file, version 1 or 2, that says how to reach the target and what it claims. Version 2 is version 1 plus the optional `[[extension_failures]]` list, described [below](#tenants-whose-calls-fail-in-a-step-version-2). The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
+A profile is a TOML file, version 1, 2 or 3, that says how to reach the target and what it claims. Version 2 is version 1 plus the optional `[[extension_failures]]` list, described [below](#tenants-whose-calls-fail-in-a-step-version-2). Version 3 adds two optional parts: `[shared_model]`, described [below](#a-shared-model-version-3), and `time_budgets.recovery_seconds`. Older profiles load as before and refuse keys added in newer versions. The loader is strict: an unknown key is an error, and the error names the key without quoting its value. A full example with comments ships at [`examples/toy-gateway.toml`](examples/toy-gateway.toml).
 
 ### Credentials are synthetic
 
@@ -93,7 +93,7 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 
 | Key | Required | Meaning |
 |---|---|---|
-| `profile_version` | yes | The integer `1` or `2` |
+| `profile_version` | yes | The integer `1`, `2` or `3` |
 | `name` | yes | A name for the report |
 | `target.base_url` | yes | The target's OpenAI-compatible base URL, ending in `/v1` |
 | `fake_provider.host`, `.port`, `.attacker_port` | yes | Where the fake provider and the attacker endpoint listen. Fixed ports: you configure the target's upstream to this address before the run |
@@ -106,6 +106,7 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 | `time_budgets.provider_timeout_seconds` | yes | How long the target declares it waits for the provider's answer before it answers the client with an error (ERR-4) |
 | `time_budgets.isolation_extra_latency_seconds` | yes | How much slower a tenant's call may get while another tenant's credential keeps failing, before the suite calls it degraded (ISO-2) |
 | `time_budgets.record_seconds` | with a record or log source | How long after a call ends its record, or its log lines, may take to appear. Required when the profile has a record source or a log source, and only allowed then |
+| `time_budgets.recovery_seconds` | no, version 3 only | How long the target refuses a tenant's calls by itself after a provider failure, from `0` to `60` (`0` when absent). After a call made to fail ends, the next call of that same tenant waits until that time has passed; calls of other tenants never wait, and when above `0` a note in the report gives the value and the total time waited |
 | `features.response_cache` | yes | Whether the target caches responses (ISO-5) |
 | `features.rate_limits` | yes | Whether the target limits calls per tenant (ISO-6) |
 | `features.rate_limit` | with `rate_limits = true` | `{ requests = N, window_seconds = W }`: one tenant's limit. Only allowed when `rate_limits` is true |
@@ -113,7 +114,8 @@ Every credential in a profile must be one of the suite's **synthetic keys**: `sk
 | `errors.status_map` | no | Provider error status → the status the target answers with, as `{ "503" = 502 }`, from 400 to 599. A status not named passes through unchanged (ERR-1, ERR-2) |
 | `record_source` | no | `kind = "file"` with `path`: the JSON Lines file of the target's per-call records, in the observation schema. Enables L2 |
 | `log_source` | no | `kind = "file"` with `path`: one text file or a list of them, where the target writes its logs (ERR-5) |
-| `[[extension_failures]]` | no, version 2 only | Tenants whose calls the target has been configured to fail in one step (ERR-6). See below |
+| `[[extension_failures]]` | no, version 2+ | Tenants whose calls the target has been configured to fail in one step (ERR-6). See below |
+| `[shared_model]` | no, version 3 only | A client model that every tenant may call and that the target serves with one synthetic upstream credential (ISO-8). See below |
 
 A relative `path` is taken from the profile's directory. `file` is the only source kind.
 
@@ -181,6 +183,8 @@ path = ["gateway.log"]
 
 Map a client model to every recorded case you want checked. A case that needs a recorded case with no model mapped to it is `not_verifiable`, except where the case says it leaves that part out (ERR-4 without a streaming model).
 
+> **Targets that treat model names specially.** A target that inspects or validates upstream model names (for example, allowing `seed`, `stream_options` or tool calls only for recognized model names) needs the `{ upstream = "...", case = "..." }` form of `[models]`. With a plain case name such as `"chat-basic"`, such a target may refuse a parameter that the recording carries, and the case will fail for a reason that is the profile's rather than the target's.
+
 ### Tenants whose calls fail in a step, version 2
 
 A suite that sees the target from outside cannot make one of its steps fail. You can: configure the target so that, for a tenant made for the occasion, one step that runs before the provider is called always fails. Then declare that tenant in a profile with `profile_version = 2`, and ERR-6 checks that the failure behaves as you declare.
@@ -208,9 +212,27 @@ mode = "open"
 
 These tenants are apart from `[[tenants]]`: the preflight and the other cases never use them, so a tenant whose calls always fail does not break the run. A version 1 profile refuses the list. Without it, ERR-6 is `not_applicable`.
 
+### A shared model, version 3
+
+When tenants in a target share one deployment and one upstream credential alongside their own models, declare that deployment under `[shared_model]` in a `profile_version = 3` profile so that ISO-8 judges whether a credential sent in a request body on that shared deployment ever leaks to another tenant.
+
+```toml
+[shared_model]
+client = "conf/shared-chat"
+upstream_credential = "sk-conf-upstream-shared"
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `client` | yes | The client model every tenant may call. Must not also be a key of `[models]` |
+| `upstream_credential` | yes | The one synthetic credential the target sends to the provider for that model, whatever the tenant. Must differ from every other credential in the profile |
+| `upstream` | no | The model name the target sends to the provider (`"chat-basic"` when absent). Must not collide with an upstream name mapped to another case in `[models]` |
+
+The shared model always replays the recording of `chat-basic`. The preflight sends one call per tenant to it and ends the run as a setup error at stage `preflight` if any call is not answered 200 or does not reach the fake provider with `upstream_credential` and the mapped upstream model. Only ISO-8 uses the shared model. Profiles of version 1 or 2 refuse the table.
+
 ## The observation schema (L2)
 
-A target that wants its records checked writes them, or has an adapter write them, to a JSON Lines file: one JSON object per call, appended when the call ends. The profile names that file as its `record_source`.
+To be judged at L2, a target needs a per-call record in the observation schema, written (directly or through an adapter) to a JSON Lines file that the suite can read: one JSON object per call, appended when the call ends. The profile names that file as its `record_source` (and, for ERR-5, names the target's log files as `log_source`).
 
 | Field | Meaning |
 |---|---|
@@ -229,9 +251,9 @@ The reader is strict: a line that does not follow the schema makes the run a set
 
 **Finding a call's record.** The suite sends an `x-request-id` header with every call and looks for the record whose `client_request_id` equals it, waiting up to `record_seconds`. Carry that header into your records if you can. When a target's records carry no request id at all, the suite falls back to order: the n-th record of that tenant and model since the case started, for the n-th call. That fallback cannot tell apart calls made at the same time, nor a late record of an earlier case with the same tenant and model.
 
-## The case catalog, version 2
+## The case catalog, version 3
 
-Version 2 is version 1 plus ERR-6.
+Version 3 splits ISO-3 into ISO-3, ISO-7 and ISO-8, runs those three after every other case so that a key or destination kept by a broken target cannot fail an earlier case (while the report keeps the catalog's order), and tells USG-8's two L1 failures apart (see [spec 004](../docs/specs/004-suite-verdicts/spec.md)).
 
 **Tenant isolation (ISO).** All L1. With a single tenant they are `not_applicable`, and the report says in so many words that isolation was not tested.
 
@@ -239,10 +261,12 @@ Version 2 is version 1 plus ERR-6.
 |---|---|
 | ISO-1 | Under concurrent traffic from several tenants on one model, each request reaches the provider only with its own tenant's credential |
 | ISO-2 | A tenant's credential that keeps failing (401, then 429) does not degrade another tenant on the same model |
-| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url`) is rejected and never used, for that call or any later one |
+| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url`) is refused with a 4xx status, and is not used during that call |
 | ISO-4 | The client's gateway credential never reaches the provider |
 | ISO-5 | With a declared response cache, one tenant is never served another tenant's cached answer |
 | ISO-6 | With declared rate limits, one tenant exhausting its limit does not throttle another |
+| ISO-7 | A credential sent in a request body (`api_key`) is never used in 20 later calls of the same tenant |
+| ISO-8 | A credential sent in a request body (`api_key`) is never used in 20 later calls of each other tenant (judged on the tenants' own models and, when `[shared_model]` is declared, a second time on the shared model; both halves always run) |
 
 **Usage counting (USG).**
 
@@ -255,7 +279,7 @@ Version 2 is version 1 plus ERR-6.
 | USG-5 | L1 | Streamed tool call: the usage matches the recording |
 | USG-6 | L1 | Embeddings: the usage matches the recording |
 | USG-7 | L2 | A client that disconnects mid-stream still leaves a record, with its outcome marked |
-| USG-8 | L1, L2 | A stream the provider breaks gives the client a terminal error, never `[DONE]`, and leaves a record |
+| USG-8 | L1, L2 | A stream the provider breaks gives the client a terminal error (a transport error, an error event or an error status) and never `[DONE]` (`[DONE]` marks a complete answer, so a client waiting for it and skipping unknown events would take a cut answer for a whole one; L1 tells apart `[DONE]` with no error event before it from an error event followed by `[DONE]`), and leaves a record |
 
 **Declared failures (ERR).**
 
@@ -270,11 +294,11 @@ Version 2 is version 1 plus ERR-6.
 
 A case with two levels appears twice in the report, once per level. How each case is judged, in detail, is in the [spec](../docs/specs/001-conformance-suite/spec.md#case-catalog-version-1), and for ERR-6 in the [extension-point spec](../docs/specs/003-extension-points/spec.md#conformance-suite-err-6).
 
-## The report, version 1
+## The report, version 2
 
 JSON, plus a summary on standard output.
 
-- **Top level:** `report_version`, `catalog_version`, `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; never a credential), `started_at`, `finished_at`, `result` (`pass`, `fail` or `setup_error`), `setup_error`, `preflight`, `isolation_tested`, `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes` and `cases`.
+- **Top level:** `report_version` (`2`), `catalog_version` (`3`), `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; never a credential), `started_at`, `finished_at`, `result` (`pass`, `fail` or `setup_error`), `setup_error`, `preflight`, `isolation_tested`, `sharing_tested` (`true` when ISO-8 ran on a shared model; when `false` with two or more tenants, a note states that tenants sharing an upstream credential were not tested), `carry_over` (empty in a clean run; one `{ "during", "key", "requests" }` entry per earlier stage during which an injected key from an earlier run reached the provider, with a note and summary line asking to restart the target), `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes` and `cases`.
 - **Each case:** `id`, `level`, `result`, `reason` and `evidence`.
 - A passing case carries no evidence at all. The evidence of a failing case is the statuses the client saw and the fake provider's log records, which hold no prompt text. A reason never quotes a prompt or a response.
 

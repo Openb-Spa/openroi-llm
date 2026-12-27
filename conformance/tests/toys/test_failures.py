@@ -402,3 +402,88 @@ def test_every_switch_breaks_its_case_and_the_report_says_why(
     assert entry.evidence
     assert report.exit_code == 1
     _no_prompt_text(report)
+
+
+# Recovery pauses per tenant (spec 004).
+
+
+def test_a_target_with_a_per_tenant_pause_passes_err_1_to_err_3_when_declared(
+    tmp_path: Path,
+) -> None:
+    gateway = toy_setup.toy(
+        pause_tenant_seconds=0.12,
+        provider_timeout=PROVIDER_TIMEOUT,
+    )
+    with gateway:
+        text = toy_setup.profile_text(
+            gateway.url,
+            version=3,
+            provider_timeout=PROVIDER_TIMEOUT,
+            recovery_seconds=0.22,
+        )
+        report = run_suite(
+            toy_setup.write_profile(tmp_path, text),
+            toy_setup.CORPUS,
+            only_cases=["ERR-1", "ERR-2", "ERR-3"],
+            out=io.StringIO(),
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+
+    results = _results(report)
+    assert {key: entry.result for key, entry in results.items()} == {
+        ("ERR-1", "L1"): "pass",
+        ("ERR-2", "L1"): "pass",
+        ("ERR-3", "L1"): "pass",
+    }
+    notes = report.to_json()["notes"]
+    assert isinstance(notes, list)
+    assert any(
+        isinstance(n, str) and "recovery_seconds = 0.22 s; the run waited " in n for n in notes
+    )
+    assert report.recovery_waited_seconds > 0.5
+
+
+@pytest.mark.parametrize("case_id", ["ERR-1", "ERR-2", "ERR-3"])
+@pytest.mark.parametrize(
+    ("version", "declared_recovery"),
+    [
+        (1, None),
+        (3, 0.03),
+    ],
+)
+def test_without_sufficient_recovery_declared_err_1_to_err_3_fail_showing_missing_provider_calls(
+    tmp_path: Path, case_id: str, version: int, declared_recovery: float | None
+) -> None:
+    gateway = toy_setup.toy(
+        pause_tenant_seconds=0.35,
+        provider_timeout=PROVIDER_TIMEOUT,
+    )
+    with gateway:
+        text = toy_setup.profile_text(
+            gateway.url,
+            version=version,
+            provider_timeout=PROVIDER_TIMEOUT,
+            recovery_seconds=declared_recovery,
+        )
+        report = run_suite(
+            toy_setup.write_profile(tmp_path, text),
+            toy_setup.CORPUS,
+            only_cases=[case_id],
+            out=io.StringIO(),
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+    entry = _results(report)[(case_id, "L1")]
+    assert entry.result == "fail", case_id
+    # The paused follow-up calls never reached the fake provider.
+    requests = entry.evidence["provider_requests"]
+    assert isinstance(requests, list)
+    if case_id == "ERR-1":
+        assert len(requests) < 6
+    elif case_id == "ERR-2":
+        scenarios = entry.evidence["scenarios"]
+        assert isinstance(scenarios, list)
+        assert any(isinstance(s, dict) and s["attempts"] == 0 for s in scenarios)
+    else:
+        assert entry.evidence["attempts"] == {"invalid request": 1, "content policy": 0}

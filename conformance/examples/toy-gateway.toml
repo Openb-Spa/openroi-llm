@@ -91,3 +91,11 @@ rate_limits = false
 # provider's usage block is returned as it is.
 # [usage]
 # normalization = "passthrough"
+#
+# Optional, with profile_version = 3: a client model that every tenant may call
+# and that the target serves with one shared upstream credential (checked by
+# the preflight and by the second half of ISO-8), and the time a tenant's calls
+# wait after a call made to fail (in [time_budgets]: recovery_seconds = 30.0).
+# [shared_model]
+# client = "conformance/shared-chat"
+# upstream_credential = "sk-conf-upstream-shared"

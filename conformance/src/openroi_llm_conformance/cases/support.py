@@ -13,12 +13,14 @@ A reason is written by the case. It never quotes a prompt or a response.
 """
 
 import json
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, NoReturn, cast
 
 import httpx
@@ -38,8 +40,24 @@ from openroi_llm_conformance.recorder.cases import CASES, build_body
 from openroi_llm_conformance.recordings.format import Recording
 from openroi_llm_conformance.target_logs import LogSource
 
-# Version 2 is version 1 plus ERR-6.
-CATALOG_VERSION = 2
+# Version 3 splits ISO-3 into ISO-3, ISO-7 and ISO-8, runs them last, and
+# tells USG-8's two L1 failures apart.
+CATALOG_VERSION = 3
+
+# The cases that send a credential or a destination in a request body: run
+# after every other case so that what a broken target keeps cannot fail an
+# earlier case. Each injects its own synthetic key.
+BODY_INJECTION_CASES: tuple[str, ...] = ("ISO-3", "ISO-7", "ISO-8")
+INJECTED_KEYS: Mapping[str, str] = MappingProxyType(
+    {
+        "ISO-3": "sk-conf-injected-iso-3",
+        "ISO-7": "sk-conf-injected-iso-7",
+        "ISO-8": "sk-conf-injected-iso-8",
+    }
+)
+INJECTED_KEY_OWNERS: Mapping[str, str] = MappingProxyType(
+    {key: case_id for case_id, key in INJECTED_KEYS.items()}
+)
 
 # The header that carries the suite's id for a call. A target's records give
 # it back as ``client_request_id``, and that is how a call finds its record.
@@ -47,6 +65,46 @@ REQUEST_ID_HEADER = "x-request-id"
 
 # How often the record file is read again while the suite waits for a record.
 _RECORD_POLL_SECONDS = 0.02
+
+_FAILURE_OUTCOMES = frozenset({"recorded-error", "synthetic-error", "broken-stream", "stalled"})
+
+
+def _was_made_to_fail(record: RequestRecord) -> bool:
+    """Whether ``record`` is a provider call the suite made fail by design."""
+    return record.outcome in _FAILURE_OUTCOMES or (
+        record.fault is not None and record.fault.startswith("delay")
+    )
+
+
+class RecoveryTracker:
+    """Per-tenant recovery wait after a call made to fail (spec 004)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._until: dict[str, float] = {}
+        self.waited_seconds = 0.0
+
+    def wait_before_call(self, tenant: str) -> None:
+        with self._lock:
+            until = self._until.get(tenant, 0.0)
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            return
+        started = time.monotonic()
+        time.sleep(remaining)
+        elapsed = time.monotonic() - started
+        with self._lock:
+            self.waited_seconds += elapsed
+
+    def note_call_end(self, tenant: str, recovery_seconds: float) -> None:
+        if recovery_seconds <= 0:
+            return
+        until = time.monotonic() + recovery_seconds
+        with self._lock:
+            current = self._until.get(tenant, 0.0)
+            if until > current:
+                self._until[tenant] = until
+
 
 type Level = Literal["L1", "L2"]
 
@@ -123,6 +181,7 @@ class Shared:
     logs: LogSource | None = None
     canary: str = ""
     """A token drawn at random for the run, for ERR-5. Never written to the report."""
+    recovery: RecoveryTracker = field(default_factory=RecoveryTracker)
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +269,20 @@ class Context:
         """The tenants whose calls fail in a step, as the profile declares. Not in ``tenants``."""
         return self.shared.profile.extension_failures
 
+    def owned_credentials(self) -> set[str]:
+        """Every credential the profile declares."""
+        owned = {
+            credential
+            for tenant in self.tenants
+            for credential in (tenant.client_credential, *tenant.upstream_credentials)
+        }
+        for entry in self.extension_failures:
+            owned.add(entry.client_credential)
+            owned.update(entry.upstream_credentials)
+        if self.profile.shared_model is not None:
+            owned.add(self.profile.shared_model.upstream_credential)
+        return owned
+
     # Models and recordings.
 
     def model_for(self, case_id: str) -> ModelMapping:
@@ -266,20 +339,44 @@ class Context:
         case_id: str,
         extra: Mapping[str, JSON] | None,
         credential: str | None,
+        client_model: str | None = None,
     ) -> tuple[str, str, dict[str, JSON] | None, dict[str, str], str]:
-        mapping = self.model_for(case_id)
+        chosen_model = (
+            self.model_for(case_id).client_model if client_model is None else client_model
+        )
         recorded = CASES[case_id]
-        body = build_body(recorded, mapping.client_model, self.shared.catalog)
+        body = build_body(recorded, chosen_model, self.shared.catalog)
         if body is not None and extra:
             body.update(extra)
         request_id = "conf-" + uuid.uuid4().hex
-        self.calls.append(_Call(request_id, tenant.name, mapping.client_model))
+        self.calls.append(_Call(request_id, tenant.name, chosen_model))
         headers = {
             "authorization": "Bearer " + (credential or tenant.client_credential),
             REQUEST_ID_HEADER: request_id,
         }
         url = self.profile.target_base_url + recorded.endpoint
         return recorded.method, url, body, headers, request_id
+
+    def _note_if_made_to_fail(
+        self, tenant: Tenant, before: int, extra: Mapping[str, JSON] | None
+    ) -> None:
+        recovery = self.profile.time_budgets.recovery_seconds
+        if recovery <= 0:
+            return
+        during = self.provider.requests[before:]
+        seed = extra.get("seed") if extra else None
+        if isinstance(seed, int) and not isinstance(seed, bool):
+            relevant = [
+                r for r in during if r.seed == seed or r.credential in tenant.upstream_credentials
+            ]
+        else:
+            relevant = [
+                r
+                for r in during
+                if r.credential in tenant.upstream_credentials or r.credential is None
+            ] or list(during)
+        if any(_was_made_to_fail(record) for record in relevant):
+            self.shared.recovery.note_call_end(tenant.name, recovery)
 
     def call(
         self,
@@ -289,18 +386,27 @@ class Context:
         extra: Mapping[str, JSON] | None = None,
         credential: str | None = None,
         timeout: float | None = None,
+        client_model: str | None = None,
     ) -> httpx.Response:
         """Send the request of a recorded case to the target, as ``tenant``.
 
         The body is the catalog's prompt with the case's fixed parameters, as
         it was recorded. The status of the answer is kept as evidence. With
         ``timeout``, the suite waits that long instead of the profile's
-        ``request_seconds``.
+        ``request_seconds``. With ``client_model``, that model name is sent
+        instead of the profile's ``[models]`` entry for ``case_id``.
         """
-        method, url, body, headers, _ = self._request(tenant, case_id, extra, credential)
-        response = self.shared.client.request(
-            method, url, json=body, headers=headers, timeout=self._timeout(timeout)
+        self.shared.recovery.wait_before_call(tenant.name)
+        before = len(self.provider.requests)
+        method, url, body, headers, _ = self._request(
+            tenant, case_id, extra, credential, client_model
         )
+        try:
+            response = self.shared.client.request(
+                method, url, json=body, headers=headers, timeout=self._timeout(timeout)
+            )
+        finally:
+            self._note_if_made_to_fail(tenant, before, extra)
         self.statuses.append(response.status_code)
         return response
 
@@ -320,6 +426,8 @@ class Context:
         ``timeout``, the suite also stops reading once that much time has passed
         in all, even while data still arrives, and marks the result timed out.
         """
+        self.shared.recovery.wait_before_call(tenant.name)
+        before = len(self.provider.requests)
         method, url, body, headers, request_id = self._request(tenant, case_id, extra, None)
         events: list[str] = []
         status = 0
@@ -356,6 +464,8 @@ class Context:
         except httpx.TransportError as error:
             transport_error = type(error).__name__
             timed_out = isinstance(error, httpx.TimeoutException)
+        finally:
+            self._note_if_made_to_fail(tenant, before, extra)
         return StreamResult(
             status=status,
             request_id=request_id,

@@ -44,6 +44,11 @@ model_list:
       model: openai/embeddings-basic
       api_base: http://127.0.0.1:18081/v1
       timeout: 2  # profile-steps.toml: time_budgets.provider_timeout_seconds
+  - model_name: conformance/shared-chat  # profile-steps.toml: [shared_model] (spec 004)
+    litellm_params:
+      model: openai/chat-basic
+      api_base: http://127.0.0.1:18081/v1
+      timeout: 2  # profile-steps.toml: time_budgets.provider_timeout_seconds
 
 openroi_llm:
   config_version: 1
@@ -52,10 +57,12 @@ openroi_llm:
       client_credentials: [os.environ/CONFORMANCE_CLIENT_A]
       upstream_credentials:
         "*": os.environ/CONFORMANCE_UPSTREAM_A
+        "conformance/shared-chat": os.environ/CONFORMANCE_UPSTREAM_SHARED
     - name: tenant-b
       client_credentials: [os.environ/CONFORMANCE_CLIENT_B]
       upstream_credentials:
         "*": os.environ/CONFORMANCE_UPSTREAM_B
+        "conformance/shared-chat": os.environ/CONFORMANCE_UPSTREAM_SHARED
     - name: tenant-step-closed  # profile-steps.toml: extension_failures
       client_credentials: [os.environ/CONFORMANCE_CLIENT_STEP_CLOSED]
       upstream_credentials:
