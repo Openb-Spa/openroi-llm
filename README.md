@@ -4,12 +4,12 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**The Constitution is in force, the conformance suite exists, and the engine's first slice runs.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, writes one event per call, and passes the conformance suite in CI (spec 002).
+**The Constitution is in force, the conformance suite exists, and the engine runs with its extension points.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, runs operator steps at five points of a call with declared failure modes and time budgets, writes one event per call, and passes the conformance suite in CI, without steps and with them (specs 002 and 003).
 
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
-- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts spec 002 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
+- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts specs 002 and 003 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
 - [`conformance/README.md`](conformance/README.md): the conformance suite, a separate package that checks tenant isolation, usage counting and declared failures of any OpenAI-compatible gateway. How to run it and how to write a target profile.
-- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, and spec 002, the OpenAI-format pass-through engine, are **Closed**.
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, and spec 003, the extension points, are **Closed**.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
 ## Goals
@@ -41,6 +41,7 @@ It serves three routes, compatible with OpenAI's client API, and forwards each c
 - **Tenants.** Every call needs a client credential, `Authorization: Bearer <credential>`, which belongs to one tenant. Each tenant reaches the provider only with its own upstream credential, through its own HTTP clients.
 - **What is sent upstream.** The client's body, with `model` replaced by the upstream model, plus the tenant's upstream credential. A body that carries a credential or a destination (`api_key`, `api_base`, `base_url` and the like) is refused before anything is sent.
 - **What comes back.** Answers, bodies and stream events come back as the provider sent them. Errors use a table of stable codes, under `error.code`.
+- **Steps.** Code of yours may run at five points of each call, to refuse it, change it or count it. Without steps, nothing above changes. See [Steps](#steps).
 
 The contract, field by field, is [spec 002](docs/specs/002-openai-passthrough/spec.md).
 
@@ -73,7 +74,7 @@ openroi_llm:
         "*": os.environ/TEAM_B_OPENAI_KEY
   events:
     path: events.jsonl                     # relative to this file
-    format: event                          # or observation-v1, for the conformance suite
+    format: event                          # or observation-v2, for the conformance suite
   logging:
     path: engine.log                       # optional; standard error by default
     level: INFO
@@ -86,6 +87,84 @@ openroi_llm:
 
 No credential is shared between tenants: the values of these variables must all differ, or the engine does not start. The test `tests/test_readme.py` loads this example, so it stays valid. Every key is described in the spec's configuration section.
 
+### Steps
+
+A step is code of yours that the engine runs at one point of every call: to refuse a call, to change what goes to the provider or comes back, or to keep count. It is an object in a Python package the engine can import, named in the configuration as `package.module:name`. The engine imports it once at start and uses it as it is. It ships no step for these points.
+
+| Point | Method | When it runs | What it may return |
+|---|---|---|---|
+| `before_call` | `before_call(call, body)` | After the client's body is checked, before the model is resolved | `Pass`, `Replace(body)`, `Refuse` |
+| `deployment_chosen` | `deployment_chosen(call, deployment)` | Once the deployment is known, before the provider is called | `Pass`, `Refuse` |
+| `after_call` | `after_call(call, body, usage)` | On a provider's plain answer, before the client gets it | `Pass`, `Replace(body)`, `Refuse` |
+| `stream` | `stream(call, event)` and `stream_end(call)` | On each content event of a streamed answer, then once at its end | `Pass`, `ReplaceEvents(events)`, `Refuse` |
+| `call_end` | `call_end(call, event)` | Once per call, on every exit, after the answer has ended | Nothing |
+
+This step keeps a token budget per tenant. It serves two points: it refuses a call when the budget is spent, and adds up what each call used.
+
+```python
+"""acme_steps/budget.py: a token budget per tenant, kept in memory."""
+
+from collections import defaultdict
+from collections.abc import Mapping
+from typing import Any
+
+from openroi_llm.steps import CallView, Pass, Refuse
+
+
+class TokenBudget:
+    failure_mode = "open"  # what a failure of this step does; see below
+    budget_seconds = 0.05  # each call of a method is cancelled after this long
+
+    def __init__(self, tokens_per_tenant: int) -> None:
+        self.limit = tokens_per_tenant
+        self.used: defaultdict[str, int] = defaultdict(int)  # one object serves every tenant
+
+    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass | Refuse:
+        if self.used[call.tenant.tenant] >= self.limit:
+            return Refuse(429, "token_budget_spent")
+        call.scope["counted"] = True  # the scope belongs to this call
+        return Pass()
+
+    async def call_end(self, call: CallView, event: Mapping[str, Any]) -> None:
+        usage = event["usage"]
+        if call.scope.get("counted") and usage is not None:
+            self.used[call.tenant.tenant] += usage["input"] + usage["output"]
+
+
+step = TokenBudget(tokens_per_tenant=1_000_000)
+```
+
+Each point takes a list under `openroi_llm.steps`, and its steps run in that order:
+
+```yaml
+openroi_llm:
+  steps:
+    before_call:
+      - ref: acme_steps.budget:step
+        failure_mode: closed               # at this point, a failure of the step ends the call
+    call_end: [acme_steps.budget:step]     # an entry may also be the reference alone
+```
+
+- **What a step returns.**
+  - `Pass()` changes nothing.
+  - `Replace(body)` puts another JSON object in place of the body. A body replaced before the call passes the checks the client's body passed: no credential, no destination, the same `stream`, a configured `model`, and the size limit.
+  - `ReplaceEvents(events)` puts zero or more JSON objects in place of a stream event. With none, the step holds the event back, and may release its content later, from `stream_end`.
+  - `Refuse(status, code)` ends the call with `step_refused`, the status (400, 403, 404, 409, 413, 422, 429 or 503) and your own code, a short lowercase word, under `error.step_code`. On a stream that has started, it is an error event.
+- **Failure modes.** A step fails when it raises, returns something its point does not allow, or runs over its budget. Every step declares what happens then:
+  - `closed`: the call ends with 503 `step_failed`, or with an error event on a stream that has started.
+  - `open`: the call goes on as if the step had passed.
+  - Either way, the failure is in the call's event, under `steps`.
+  - The configuration may close a step at one entry, as above. It never opens a step that declares itself closed.
+  - `call_end` is open only: the answer has already been sent. That is why the example declares `open`, and closes `before_call` in the configuration.
+- **Budgets.** `budget_seconds` bounds each call of a method; on a stream, that is each event. The time is added to every call, so keep it short.
+- **The scope.** `call.scope` is a mapping that the steps of one call share, from `before_call` to `call_end`. It is gone when the call ends. The engine never reads, logs or records it.
+- **State per tenant.** One object serves every tenant and every call at once. Keep what you count per `call.tenant.tenant`, as the example does, and keep what belongs to one call in its scope, never on the object.
+- **Blocking work.** The methods are `async` and run on the engine's event loop. Reading a file, a slow computation or a blocking network client stops every call while it runs: move it to a thread with `asyncio.to_thread`, or use an async client.
+- **Plain answers and streams.** A plain answer goes through `after_call` and a streamed one through `stream`. A step that must see every answer needs both: configure them together.
+- **What a step can see.** A step sees the content of the call. The engine still writes metadata only. Of what a step does, the event holds its position, its mode, a result word and, for a refusal, the status and the code. Nothing a step raises or keeps in the scope reaches the log or the events.
+
+The tests in `tests/test_readme.py` load this configuration and run this step in a call. The contract, point by point, is [spec 003](docs/specs/003-extension-points/spec.md).
+
 ### Start and stop
 
 ```
@@ -97,6 +176,7 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
 - **Stopping.** SIGINT or SIGTERM, or Ctrl+C or Ctrl+Break on Windows, stops it:
   - it stops accepting calls, and lets the calls in flight end for up to 10 seconds;
   - it cancels the rest, recording them as `cancelled`;
+  - it waits up to 10 seconds for the `call_end` steps still running, and records as `over_budget` those that outlast it;
   - it drains the event file and exits 0.
 
 ### What it writes
@@ -104,12 +184,13 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
 - **One event per call** of an authenticated tenant, on every exit: ok, error, a broken stream, a client that left, or a call cancelled at the stop.
   - Each event is one JSON line in `events.path`. It holds the tenant, the model, the outcome, the status, the provider's usage block exactly as received, and disjoint counters (`input`, `cache_read`, `cache_write`, `output`, `reasoning`).
   - It is metadata only: no prompt, no response, no provider message, no credential.
-  - `format: observation-v1` writes the projection that the conformance suite reads instead.
+  - It also holds what the steps did when they did not simply pass (`steps`) and the seconds spent inside them (`step_seconds`). The event is version 2.
+  - `format: observation-v2` writes the projection that the conformance suite reads instead, with the steps that failed. `format: observation-v1` writes the projection of before, without them.
 - **A log of JSON lines,** metadata only, at any level. It holds one line per call, the start and stop of the engine, and its errors. Third-party records are written without their message.
 
 ### Known limits
 
-The spec's [open items](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec) list them. In short:
+The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec), [spec 003](docs/specs/003-extension-points/spec.md#open-items-after-this-spec)) list them. In short:
 
 - **No retries or fallbacks.** Each call sends at most one request to the provider.
 - **No configuration reload.** The file is read once, at start.
@@ -119,7 +200,7 @@ The spec's [open items](docs/specs/002-openai-passthrough/spec.md#open-items-aft
 
 ## How work happens
 
-Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001 and 002 are closed.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002 and 003 are closed.
 
 ## License
 

@@ -32,11 +32,16 @@ aside. The event is then:
 
 The ``usage`` of any JSON object event is read when it is an object, so that
 the last usage block of a stream can be kept.
+
+**Parsing.** ``parse`` reads an event once and gives what ``classify`` gives
+with the event's data, for the steps of the engine (spec 003): whether the
+event has a ``data`` field at all, which a comment has not, and its data when
+that is a JSON object.
 """
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final, Literal, NoReturn
 
 DEFAULT_MAX_EVENT_BYTES: Final = 1_048_576
@@ -153,6 +158,18 @@ class EventInfo:
     """For ``provider_error``: the provider's ``type``, raw, for the error table to filter."""
 
 
+@dataclass(frozen=True, slots=True)
+class ParsedEvent:
+    """One event, read once: what it is, and its data. The data is content: it is
+    left out of the representation."""
+
+    info: EventInfo
+    has_data: bool
+    """Whether the event has a ``data`` field. A comment has none."""
+    data: dict[str, object] | None = field(default=None, repr=False)
+    """The event's data, when it is a JSON object."""
+
+
 _OTHER: Final = EventInfo("other")
 _DONE: Final = EventInfo("done")
 
@@ -196,10 +213,7 @@ def _provider_error(data: dict[str, object] | None, usage: dict[str, object] | N
     return EventInfo("provider_error", usage=usage, error_code=code, error_type=error_type)
 
 
-def classify(event: bytes) -> EventInfo:
-    """What kind of event ``event`` is, and the usage it carries. Never raises."""
-    value, name = _fields(event)
-    data = _json_object(value)
+def _info(name: str | None, value: str | None, data: dict[str, object] | None) -> EventInfo:
     usage = None if data is None else data.get("usage")
     found_usage = usage if isinstance(usage, dict) else None
     if name == "error":
@@ -214,3 +228,15 @@ def classify(event: bytes) -> EventInfo:
     if "error" in data and "choices" not in data:
         return _provider_error(data, found_usage)
     return EventInfo("other", usage=found_usage)
+
+
+def parse(event: bytes) -> ParsedEvent:
+    """What kind of event ``event`` is, the usage it carries, and its data. Never raises."""
+    value, name = _fields(event)
+    data = _json_object(value)
+    return ParsedEvent(_info(name, value, data), value is not None, data)
+
+
+def classify(event: bytes) -> EventInfo:
+    """What kind of event ``event`` is, and the usage it carries. Never raises."""
+    return parse(event).info

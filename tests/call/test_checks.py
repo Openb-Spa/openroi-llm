@@ -11,7 +11,7 @@ from openroi_llm.core.call import CALL_ID_HEADER, REFUSED_FIELDS, Engine
 from openroi_llm.core.errors import ERROR_TABLE
 from openroi_llm.core.event import is_call_id
 from openroi_llm.core.secret import Secret
-from openroi_llm.core.steps import DeploymentView, ReadySteps, Route
+from openroi_llm.core.steps import DeploymentView, ReadySteps, Route, StepEntry
 from openroi_llm.core.tenant import TenantContext
 from tests.call.support import (
     CANARY,
@@ -259,9 +259,48 @@ def test_a_failing_credentials_step_is_recorded_with_its_name(
     assert (event.error_code, event.failed_step, event.model) == ("step_failed", "credentials", "m")
     assert event.deployment is not None
     assert event.upstream_attempts == 0
+    # Version 2: the failure is in the event's steps too, with its mode, and so is the time.
+    assert event.steps == (StepEntry("credentials", "closed", reason, 1, None),)  # type: ignore[arg-type]
+    assert list(event.step_seconds) == ["authenticate", "credentials"]
     (line,) = logs.events("call")
     assert (line["failed_step"], line["step_failure"]) == ("credentials", reason)
+    assert line["steps"] == [
+        {"step": "credentials", "mode": "closed", "result": reason, "count": 1, "step_code": None}
+    ]
+    assert list(line["step_seconds"]) == ["authenticate", "credentials"]
     assert CANARY not in logs.text()
+
+
+def test_the_event_of_a_call_holds_the_seconds_of_authenticate_and_credentials(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> tuple[Answer, Engine]:
+        async with LocalServer() as server:
+            running = engine([deployment("m", server.url + "/v1")])
+            return await call(running, request("/v1/chat/completions", chat("m"))), running
+
+    with captured_logs(tmp_path) as logs:
+        answer, running = asyncio.run(scenario())
+
+    assert answer.status == 200
+    (event,) = sink_of(running).events
+    assert event.event_version == 2
+    assert event.steps == ()
+    assert list(event.step_seconds) == ["authenticate", "credentials"]
+    assert all(0 <= seconds < 5 for seconds in event.step_seconds.values())
+    (line,) = logs.events("call")
+    assert line["steps"] == []
+    assert line["step_seconds"] == dict(event.step_seconds)
+
+
+def test_a_call_that_ends_before_credentials_holds_the_seconds_of_authenticate_only() -> None:
+    running = _engine()
+    answer = _call(running, "/v1/chat/completions", chat("not-configured"))
+
+    assert _code(answer) == "model_not_found"
+    (event,) = sink_of(running).events
+    assert list(event.step_seconds) == ["authenticate"]
+    assert event.steps == ()
 
 
 # Headers.

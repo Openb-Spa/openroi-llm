@@ -10,10 +10,12 @@ from openroi_llm.usage.counters import Counters, StreamUsage, read_usage
 from openroi_llm.usage.sse import (
     DEFAULT_MAX_EVENT_BYTES,
     EventInfo,
+    ParsedEvent,
     SseEnd,
     SseEventTooLarge,
     SseSplitter,
     classify,
+    parse,
 )
 from tests.usage.recordings import Recording, recordings
 
@@ -445,3 +447,66 @@ def test_fields_other_than_data_never_change_the_bytes_relayed() -> None:
     events, end = split(stream, [], 64)
     assert b"".join(events) == stream
     assert end.trailing == b""
+
+
+# Parsing: the data of an event, for the steps of the engine.
+
+
+@pytest.mark.parametrize(
+    ("event", "data"),
+    [
+        (b'data: {"choices": [], "x": 1}\n\n', {"choices": [], "x": 1}),
+        (b'data:{"a":1}\r\n\r\n', {"a": 1}),
+        (b'event: delta\nid: 3\ndata: {"a": "\xc3\xb1"}\n\n', {"a": "\u00f1"}),
+        (b'data: {"a":\ndata: 1}\n\n', {"a": 1}),
+        (b'\xef\xbb\xbfdata: {"a": 1}\n\n', {"a": 1}),
+        (b'event: error\ndata: {"error": {"code": 1}}\n\n', {"error": {"code": 1}}),
+    ],
+)
+def test_the_data_of_an_event_is_its_json_object(event: bytes, data: dict[str, object]) -> None:
+    parsed = parse(event)
+    assert (parsed.has_data, parsed.data) == (True, data)
+    assert parsed.info == classify(event)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        b"data: [DONE]\n\n",
+        b"data: not json\n\n",
+        b"data: [1, 2]\n\n",
+        b'data: "text"\n\n',
+        b"data: 7\n\n",
+        b"data: null\n\n",
+        b"data:\n\n",
+        b"data\n\n",
+        b'data: {"usage": NaN}\n\n',
+        b'data: {"a": 1}\ndata: {"b": 2}\n\n',
+        b"data: " + b"[" * 100_000 + b"\n\n",
+    ],
+)
+def test_data_that_is_not_a_json_object_is_data_no_step_can_read(event: bytes) -> None:
+    parsed = parse(event)
+    assert (parsed.has_data, parsed.data) == (True, None)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        b": keep-alive\n\n",
+        b"\n",
+        b"event: ping\n\n",
+        b"id: 7\nretry: 100\n\n",
+        b': data: {"a": 1}\n\n',
+        b'datum: {"a": 1}\n\n',
+    ],
+)
+def test_an_event_without_a_data_field_has_no_data(event: bytes) -> None:
+    assert parse(event) == ParsedEvent(EventInfo("other"), has_data=False, data=None)
+
+
+def test_the_data_is_left_out_of_a_parsed_events_representation() -> None:
+    parsed = parse(b'data: {"choices": [{"delta": {"content": "sk-conf-canary-sse-1"}}]}\n\n')
+    assert parsed.data is not None
+    assert "canary" not in repr(parsed)
+    assert "canary" not in str(parsed)

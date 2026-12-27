@@ -20,6 +20,7 @@ import pytest
 from openroi_llm_conformance.observation import parse_records
 
 from openroi_llm.core.event import CallEvent, EventSink, new_call_id
+from openroi_llm.core.steps import StepEntry
 from openroi_llm.sink import (
     EVENTS_PATH_KEY,
     FILE_MODE,
@@ -122,6 +123,51 @@ def test_observation_lines_are_read_by_the_suite_and_uncovered_calls_write_none(
     run(main)
     records = parse_records(path.read_text(encoding="utf-8"), source="events.jsonl")
     assert [record.call_id for record in records] == [e.call_id for e in covered]
+
+
+def test_the_observation_v2_format_writes_what_the_suites_reader_takes_with_step_failures(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "events.jsonl"
+    passed = event()
+    failed_open = event(
+        steps=(
+            StepEntry("before_call[0]", "open", "raised", 1, None),
+            StepEntry("stream[0]", "closed", "replaced", 3, None),
+        )
+    )
+    models = event(route="models", model=None, deployment=None, usage=None, raw_usage=None)
+
+    async def main() -> None:
+        sink = JsonLinesSink(path, "observation-v2", 4)
+        sink.start()
+        for emitted in (passed, models, failed_open):
+            await sink.emit(emitted)
+        await sink.stop()
+
+    run(main)
+    records = parse_records(path.read_text(encoding="utf-8"), source="events.jsonl")
+    assert [record.schema_version for record in records] == [2, 2]
+    assert [[failure.mode for failure in record.step_failures] for record in records] == [
+        [],
+        ["open"],
+    ]
+
+
+def test_the_event_format_writes_version_2(tmp_path: Path) -> None:
+    path = tmp_path / "events.jsonl"
+
+    async def main() -> None:
+        sink = JsonLinesSink(path, "event", 4)
+        sink.start()
+        await sink.emit(event(step_seconds={"authenticate": 0.00002}))
+        await sink.stop()
+
+    run(main)
+    (line,) = path.read_text(encoding="utf-8").splitlines()
+    written = json.loads(line)
+    assert written["event_version"] == 2
+    assert (written["steps"], written["step_seconds"]) == ([], {"authenticate": 0.00002})
 
 
 def test_a_full_queue_makes_the_emitter_wait_and_loses_nothing(tmp_path: Path) -> None:

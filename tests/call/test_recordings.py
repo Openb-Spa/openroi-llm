@@ -15,7 +15,9 @@ from openroi_llm_conformance.recordings.format import Recording, load_recording
 
 from openroi_llm.core.call import Engine
 from openroi_llm.core.errors import upstream_error
+from openroi_llm.core.steps import ReadyChains
 from openroi_llm.usage.counters import UsageRoute, read_usage
+from tests.call.samples import passing_everywhere
 from tests.call.support import (
     UPSTREAM_KEYS,
     Recorder,
@@ -46,9 +48,12 @@ def provider() -> Iterator[FakeProvider]:
         yield running
 
 
-def _engine(provider: FakeProvider, timeout_seconds: float = 5.0) -> Engine:
+def _engine(
+    provider: FakeProvider, timeout_seconds: float = 5.0, chains: ReadyChains | None = None
+) -> Engine:
     return engine(
-        deployment(case, provider.url, timeout_seconds=timeout_seconds) for case in RECORDINGS
+        (deployment(case, provider.url, timeout_seconds=timeout_seconds) for case in RECORDINGS),
+        chains=chains,
     )
 
 
@@ -85,10 +90,11 @@ def _last_usage(recording: Recording) -> dict[str, Any] | None:
     return found
 
 
+@pytest.mark.parametrize("steps", [False, True], ids=["no steps", "steps that pass"])
 @pytest.mark.parametrize("case", sorted(RECORDINGS))
-def test_every_recording_is_relayed(provider: FakeProvider, case: str) -> None:
+def test_every_recording_is_relayed(provider: FakeProvider, case: str, steps: bool) -> None:
     recording = RECORDINGS[case]
-    running = _engine(provider)
+    running = _engine(provider, chains=passing_everywhere() if steps else None)
     before = provider.count()
     answer = asyncio.run(
         call(
@@ -108,6 +114,7 @@ def test_every_recording_is_relayed(provider: FakeProvider, case: str) -> None:
     assert event.upstream_attempts == 1
     assert event.upstream_status == response.status
     assert provider.count() == before + 1
+    assert event.steps == ()
     arrived = provider.requests[-1]
     assert arrived.credential == UPSTREAM_KEYS["acme"]
     if response.status >= 400:
@@ -232,15 +239,16 @@ def test_a_stalled_stream_ends_with_the_error_event(provider: FakeProvider) -> N
     assert event.outcome == "upstream_stream_error"
 
 
+@pytest.mark.parametrize("steps", [False, True], ids=["no steps", "steps that pass"])
 def test_the_first_event_reaches_the_client_before_the_provider_sends_its_last(
-    provider: FakeProvider,
+    provider: FakeProvider, steps: bool
 ) -> None:
     recording = RECORDINGS["chat-stream"]
     count = len(recording.response.events or ())
     provider.inject(PaceStream(seconds_between_events=0.02), model="chat-stream", times=1)
 
     async def run() -> tuple[int, int]:
-        running = _engine(provider)
+        running = _engine(provider, chains=passing_everywhere() if steps else None)
         recorder = Recorder()
         task = asyncio.create_task(
             call(running, request(_path(recording), _client_body(recording)), recorder)

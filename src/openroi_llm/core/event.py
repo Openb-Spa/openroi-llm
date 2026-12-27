@@ -1,4 +1,5 @@
-"""The per-call event, version 1 (spec 002; ADR-023), and its two serializations.
+"""The per-call event, version 2 (specs 002 and 003; ADR-023, ADR-026), and its
+serializations.
 
 One ``CallEvent`` per call of an authenticated tenant, built when the call ends.
 It is metadata only, and its type keeps it so: every text field is checked
@@ -11,7 +12,14 @@ response, a provider's message, a header value or an exception's text.
 - ``model`` and ``deployment``: both set or both null. ``model`` is a configured
   ``model_name``, which the caller takes from the deployment it chose; a name
   the client sent that is not configured is never recorded.
-- ``error_code``: a code of the error table. ``failed_step``: ``credentials``.
+- ``error_code``: a code of the error table.
+- ``failed_step``: the step that caused ``step_failed``: ``credentials``, or a
+  point and a position, ``before_call[0]``.
+- ``steps``: what the steps did when they did not simply pass, one entry per
+  step and result, with a count. Each entry is a position, a mode, a fixed
+  result word and, for a refusal, the step's code, whose shape is checked.
+- ``step_seconds``: the seconds spent inside the steps of each point that ran,
+  to the microsecond.
 - ``client_request_id``: the client's ``x-request-id`` as echoed, 1 to 128
   visible ASCII characters.
 - ``raw_usage``: the provider's usage block, a JSON object, copied when the
@@ -19,11 +27,13 @@ response, a provider's message, a header value or an exception's text.
 - Times: aware ``datetime`` values, written in UTC, RFC 3339, with
   milliseconds (``2026-12-09T08:15:30.123Z``), truncated, not rounded.
 
-``event_json_line`` writes the whole event; ``observation_json_line`` writes
-the ``observation-v1`` projection, for a call of ``chat.completions`` or
-``embeddings`` with a model, and nothing for any other call. A line is one JSON
-object, ASCII only (so no character of a value can break the line), ending in
-``\\n``.
+``serialize`` writes the line of one event in a format: ``event`` is the whole
+event; ``observation-v1`` and ``observation-v2`` are the projections the
+conformance suite reads, for a call of ``chat.completions`` or ``embeddings``
+with a model, and nothing for any other call. ``observation-v1`` is what it was
+before the steps of version 2; ``observation-v2`` adds ``step_failures``, one
+``{"mode"}`` per step that failed. A line is one JSON object, ASCII only (so no
+character of a value can break the line), ending in ``\\n``.
 """
 
 import copy
@@ -31,21 +41,25 @@ import json
 import math
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Final, Literal, Protocol
 
-from openroi_llm.core.errors import ERROR_TABLE, ErrorCode
-from openroi_llm.core.steps import Route
+from openroi_llm.core.errors import ERROR_TABLE, REFUSAL_STATUSES, ErrorCode, is_step_code
+from openroi_llm.core.steps import ALLOWED_MODES, POINTS, Route, StepEntry
 from openroi_llm.core.tenant import is_tenant_name
 from openroi_llm.usage.counters import Counters
 
-EVENT_VERSION: Final = 1
+EVENT_VERSION: Final = 2
 OBSERVATION_SCHEMA_VERSION: Final = 1
+"""The schema of ``observation-v1``. ``observation-v2`` writes version 2."""
 
 Outcome = Literal["ok", "error", "client_disconnect", "cancelled", "upstream_stream_error"]
-EventFormat = Literal["event", "observation-v1"]
+EventFormat = Literal["event", "observation-v1", "observation-v2"]
+
+EVENT_FORMATS: Final[tuple[EventFormat, ...]] = ("event", "observation-v1", "observation-v2")
 
 ROUTES: Final[tuple[Route, ...]] = ("chat.completions", "embeddings", "models")
 OUTCOMES: Final[tuple[Outcome, ...]] = (
@@ -60,9 +74,23 @@ _CALL_ID = re.compile(r"[0-9a-f]{32}")
 _VISIBLE_ASCII = re.compile(r"[!-~]+")
 _ROUTES_WITH_A_MODEL: Final = frozenset({"chat.completions", "embeddings"})
 
+_FAILURE_REASONS: Final = frozenset({"raised", "wrong_type", "invalid_value", "over_budget"})
+_POSITION = r"\[(?:0|[1-9][0-9]{0,5})\]"
+_CHAIN_STEP = re.compile(rf"({'|'.join(POINTS)}){_POSITION}")
+# What a step of each kind may have done, beyond passing.
+_RESULTS: Final[Mapping[str, frozenset[str]]] = {
+    "credentials": _FAILURE_REASONS,
+    "before_call": _FAILURE_REASONS | {"replaced", "refused"},
+    "deployment_chosen": _FAILURE_REASONS | {"refused"},
+    "after_call": _FAILURE_REASONS | {"replaced", "refused"},
+    "stream": _FAILURE_REASONS | {"replaced", "refused"},
+    "call_end": _FAILURE_REASONS,
+}
+_TIMED: Final = frozenset({"authenticate", "credentials", *POINTS})
+
 
 class EventError(ValueError):
-    """An event that breaks the contract of version 1. The message shows no value."""
+    """An event that breaks the contract of version 2. The message shows no value."""
 
 
 def is_call_id(value: str) -> bool:
@@ -130,9 +158,67 @@ def _check_json(value: object, depth: int = 0) -> None:
     raise EventError("raw_usage holds a value JSON cannot write")
 
 
+def _kind_of(step: object) -> str | None:
+    """``credentials``, or the point of a step named ``point[position]``; else ``None``."""
+    if type(step) is not str:
+        return None
+    if step == "credentials":
+        return step
+    named = _CHAIN_STEP.fullmatch(step)
+    return None if named is None else named.group(1)
+
+
+def _checked_steps(steps: object) -> tuple[StepEntry, ...]:
+    if type(steps) is not tuple and type(steps) is not list:
+        raise EventError("steps must be a list of what each step did")
+    modes: dict[str, str] = {}
+    seen: set[tuple[str, str]] = set()
+    for entry in steps:
+        if type(entry) is not StepEntry:
+            raise EventError("steps must be a list of what each step did")
+        kind = _kind_of(entry.step)
+        if kind is None:
+            raise EventError("steps names credentials, or a point and a position")
+        if type(entry.mode) is not str or entry.mode not in ALLOWED_MODES[kind]:
+            raise EventError("steps holds a mode its step does not allow")
+        if modes.setdefault(entry.step, entry.mode) != entry.mode:
+            raise EventError("steps holds one mode for each step")
+        if type(entry.result) is not str or entry.result not in _RESULTS[kind]:
+            raise EventError("steps holds a result its step cannot give")
+        if type(entry.count) is not int or entry.count < 1:
+            raise EventError("steps counts each result once or more")
+        if entry.result == "refused":
+            if not is_step_code(entry.step_code):
+                raise EventError("a refusal in steps has the step's code")
+        elif entry.step_code is not None:
+            raise EventError("only a refusal in steps has a step_code")
+        if (entry.step, entry.result) in seen:
+            raise EventError("steps has one entry for each step and result")
+        seen.add((entry.step, entry.result))
+    return tuple(steps)
+
+
+def _checked_seconds(step_seconds: object) -> Mapping[str, float]:
+    if not isinstance(step_seconds, Mapping):
+        raise EventError("step_seconds must map a point to its seconds")
+    checked: dict[str, float] = {}
+    for point, seconds in step_seconds.items():
+        if type(point) is not str or point not in _TIMED:
+            raise EventError("step_seconds names authenticate, credentials or a point")
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, int | float)
+            or not math.isfinite(seconds)
+            or seconds < 0
+        ):
+            raise EventError("step_seconds holds seconds, zero or more")
+        checked[point] = round(float(seconds), 6)
+    return MappingProxyType(checked)
+
+
 @dataclass(frozen=True, slots=True)
 class CallEvent:
-    """One call's event, version 1. Checked when built; nothing in it is free text."""
+    """One call's event, version 2. Checked when built; nothing in it is free text."""
 
     call_id: str
     tenant: str
@@ -146,7 +232,9 @@ class CallEvent:
     stream: bool = False
     status: int | None = None
     error_code: ErrorCode | None = None
-    failed_step: Literal["credentials"] | None = None
+    failed_step: str | None = None
+    steps: Sequence[StepEntry] = ()
+    step_seconds: Mapping[str, float] = field(default_factory=dict)
     upstream_attempts: int = 0
     upstream_status: int | None = None
     usage: Counters | None = None
@@ -162,7 +250,7 @@ class CallEvent:
         if self.route not in ROUTES:
             raise EventError("route must be chat.completions, embeddings or models")
         if self.outcome not in OUTCOMES:
-            raise EventError("outcome is not an outcome of version 1")
+            raise EventError("outcome is not an outcome of the event")
         if self.client_request_id is not None and (
             type(self.client_request_id) is not str
             or len(self.client_request_id) > 128
@@ -185,10 +273,31 @@ class CallEvent:
             raise EventError("status must be an HTTP status")
         if self.error_code is not None and self.error_code not in ERROR_TABLE:
             raise EventError("error_code must be a code of the error table")
-        if self.failed_step is not None and (
-            self.failed_step != "credentials" or self.error_code != "step_failed"
+        steps = _checked_steps(self.steps)
+        object.__setattr__(self, "steps", steps)
+        object.__setattr__(self, "step_seconds", _checked_seconds(self.step_seconds))
+        if self.failed_step is not None:
+            if _kind_of(self.failed_step) in (None, "call_end") or (
+                self.error_code != "step_failed"
+            ):
+                raise EventError(
+                    "failed_step is credentials or a point and a position, "
+                    "with error_code step_failed"
+                )
+            if not any(
+                entry.step == self.failed_step
+                and entry.mode == "closed"
+                and entry.result in _FAILURE_REASONS
+                for entry in steps
+            ):
+                raise EventError("the failed_step has its closed failure in steps")
+        refusals = sum(entry.result == "refused" for entry in steps)
+        if refusals > 1 or (self.error_code == "step_refused" and refusals != 1):
+            raise EventError("a call is refused by one step, whose refusal is in steps")
+        if self.error_code == "step_refused" and not (
+            self.status in REFUSAL_STATUSES or (self.status == 200 and self.stream is True)
         ):
-            raise EventError("failed_step is credentials, with error_code step_failed")
+            raise EventError("a step_refused has the step's status, or 200 on a stream")
         if self.outcome == "ok" and (self.error_code is not None or not _is_2xx(self.status)):
             raise EventError("an ok call has a status from 200 to 299 and no error_code")
         if self.outcome == "error" and (
@@ -258,6 +367,17 @@ class CallEvent:
             "status": self.status,
             "error_code": self.error_code,
             "failed_step": self.failed_step,
+            "steps": [
+                {
+                    "step": entry.step,
+                    "mode": entry.mode,
+                    "result": entry.result,
+                    "count": entry.count,
+                    "step_code": entry.step_code,
+                }
+                for entry in self.steps
+            ],
+            "step_seconds": dict(self.step_seconds),
             "upstream_attempts": self.upstream_attempts,
             "upstream_status": self.upstream_status,
             "usage": _counters(self.usage),
@@ -270,12 +390,17 @@ class CallEvent:
             "ended_at": format_time(self.ended_at),
         }
 
-    def as_observation(self) -> dict[str, object] | None:
-        """The ``observation-v1`` record, or ``None`` for a call it does not cover."""
+    def as_observation(self, schema_version: Literal[1, 2] = 1) -> dict[str, object] | None:
+        """The observation record, or ``None`` for a call it does not cover.
+
+        Version 1 is ``observation-v1``, as it was. Version 2, ``observation-v2``,
+        adds ``step_failures``: one ``{"mode"}`` per step that failed, in the order
+        each first did, however many times it failed.
+        """
         if self.route not in _ROUTES_WITH_A_MODEL or self.model is None:
             return None
-        return {
-            "schema_version": OBSERVATION_SCHEMA_VERSION,
+        observation: dict[str, object] = {
+            "schema_version": schema_version,
             "call_id": self.call_id,
             "client_request_id": self.client_request_id,
             "tenant": self.tenant,
@@ -285,6 +410,13 @@ class CallEvent:
             "usage": _counters(self.usage),
             "raw_usage": self.raw_usage,
         }
+        if schema_version == 2:
+            failed: dict[str, str] = {}
+            for entry in self.steps:
+                if entry.result in _FAILURE_REASONS:
+                    failed.setdefault(entry.step, entry.mode)
+            observation["step_failures"] = [{"mode": mode} for mode in failed.values()]
+        return observation
 
 
 def _is_2xx(status: int | None) -> bool:
@@ -313,7 +445,7 @@ def serialize(event: CallEvent, event_format: EventFormat) -> bytes | None:
     """The line the sink writes for ``event`` in ``event_format``, or ``None`` for none."""
     if event_format == "event":
         return json_line(event.as_event())
-    observation = event.as_observation()
+    observation = event.as_observation(2 if event_format == "observation-v2" else 1)
     return None if observation is None else json_line(observation)
 
 
