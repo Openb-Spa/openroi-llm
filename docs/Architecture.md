@@ -74,9 +74,9 @@ One versioned event per call, sent to a destination the operator configures. Met
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
 
-**Version 1** (specs 002 and 003; ADR-021, ADR-024) is one YAML file, read once at start.
+**Version 1** (specs 002, 003 and 004; ADR-021, ADR-024, ADR-028) is one YAML file, read once at start.
 - **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events (`event`, `observation-v1` or `observation-v2`), logging, limits, http and steps (`authenticate`, `credentials`, and a list of `package.module:name` or `{ref, failure_mode: closed}` entries for each of the five points of version 2).
-- **Credentials** are written only as `os.environ/NAME`, and no credential is shared between tenants.
+- **Credentials** are written only as `os.environ/NAME`. Client credentials are never shared between tenants or used as upstream credentials; tenants may share an upstream credential value (ADR-028).
 - **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them), stops the start. The router parameters come with the router spec.
 
 ### 2.6 Python library
@@ -139,6 +139,7 @@ The latency budget of each flow is still to be set (section 5, P-8).
   - **Report, version 2.** Adds `sharing_tested` (whether ISO-8 ran on a shared model, with a note when two or more tenants are declared and it did not) and `carry_over` (requests carrying one of the three cases' injected keys seen during the preflight or an earlier case, from an earlier run on a target that was not restarted).
 
   The observation schema stays at version 2 and the wire recordings at format 1. Decided in spec 004 (Q-1 to Q-7).
+- **ADR-028 [2026-12-26] Shared upstream credentials in Configuration, version 1.** Widens Configuration version 1 so that more than one tenant in `openroi_llm.tenants` may use the same upstream credential value (for example, on a deployment shared across tenants). Every client credential still differs from every other credential in the file, client or upstream, and cannot be listed twice. Reason: gateways and control planes commonly serve a shared deployment with one platform upstream key across isolated client credentials, and spec 004's conformance profiles test ISO-8 on such a shared model. Tenant isolation on the call path (Constitution §1.12) holds unchanged: `ClientPool` keys HTTP clients and connection pools by `(tenant, origin)`, never by upstream credential (ADR-019). This is a compatible widening: every valid version 1 file before this decision remains valid, so `config_version` stays 1. Decided by the General Manager in spec 004 (Option A).
 
 ## 5. Pending decisions
 
