@@ -1,6 +1,6 @@
 # 004 — Conformance suite: verdicts that tell causes apart
 
-**Status:** In progress since 2026-12-26, following `implementation-plan.md`. Approved by the General Manager on 2026-12-26 (including the Configuration version 1 widening for shared upstream credentials). Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It is executed after spec 003 closes, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** Closed on 2026-12-26: implemented in steps 0 to 7 of `implementation-plan.md`, with every acceptance criterion checked. Approved by the General Manager on 2026-12-26 (including the Configuration version 1 widening for shared upstream credentials). Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It was executed after spec 003 closed, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before last lists every departure.
 
 **Packages:** `openroi-llm-conformance`, the suite, and `openroi-llm`, the engine, to let tenants share an upstream credential in the configuration and for the configurations and profiles of its conformance run.
 
@@ -189,21 +189,39 @@ Both profiles of the engine's run become version 3 and declare a shared model: i
 
 ## Acceptance criteria
 
-- [ ] ADRs in `/docs/Architecture.md` for version 3 of the case catalog and the target profile and version 2 of the report, and for shared upstream credentials in Configuration version 1
-- [ ] ISO-3, ISO-7 and ISO-8 pass against the correct toy gateway. Each fails against the toy that breaks its property, and the other two pass against that toy
-- [ ] ISO-3 reports all three fields against a toy that fails on `api_key` and on `base_url`
-- [ ] A toy that uses a kept key in one later call only, the first or the twentieth, fails ISO-7; a toy that uses it in every second call fails it, and the reason gives the count
-- [ ] With `[shared_model]`, ISO-8 is judged on both halves, and a toy that keeps the key for the shared model only fails the shared half alone. Without the table, `sharing_tested` is `false` and the note is present
-- [ ] The preflight ends the run as a setup error when a tenant's call to the shared model arrives with another credential
-- [ ] A toy with a pause passes ERR-1, ERR-2 and ERR-3 when the profile declares `recovery_seconds`; without the declaration they fail, and their evidence shows that no request reached the provider. A toy that pauses every tenant still fails ISO-2
-- [ ] USG-8 gives each of its two reasons against its own toy
-- [ ] ISO-3, ISO-7 and ISO-8 run after every other case, the report keeps the catalog's order, and a second run against a toy that kept a key lists it under `carry_over`
-- [ ] Profiles of version 1 and 2 load and run as before, and refuse the new keys
-- [ ] The engine's configuration loader allows two tenants to share an upstream credential value and still refuses any repeated client credential or a client credential used upstream; `README.md` and `/docs/Architecture.md` §2.5 reflect it
-- [ ] The engine passes catalog version 3 in CI, without steps and with them, with a shared model in both profiles
-- [ ] `ruff` and `mypy --strict` pass in both packages; coverage of the suite stays at 80% or more
-- [ ] `conformance/README.md` is updated, with the two notes; spec 001 points to this spec for ISO-3, ISO-7, ISO-8, USG-8, the profile and the report
-- [ ] This spec and the index are updated
+- [x] ADRs in `/docs/Architecture.md` for version 3 of the case catalog and the target profile and version 2 of the report, and for shared upstream credentials in Configuration version 1
+- [x] ISO-3, ISO-7 and ISO-8 pass against the correct toy gateway. Each fails against the toy that breaks its property, and the other two pass against that toy
+- [x] ISO-3 reports all three fields against a toy that fails on `api_key` and on `base_url`
+- [x] A toy that uses a kept key in one later call only, the first or the twentieth, fails ISO-7; a toy that uses it in every second call fails it, and the reason gives the count
+- [x] With `[shared_model]`, ISO-8 is judged on both halves, and a toy that keeps the key for the shared model only fails the shared half alone. Without the table, `sharing_tested` is `false` and the note is present
+- [x] The preflight ends the run as a setup error when a tenant's call to the shared model arrives with another credential
+- [x] A toy with a pause passes ERR-1, ERR-2 and ERR-3 when the profile declares `recovery_seconds`; without the declaration they fail, and their evidence shows that no request reached the provider. A toy that pauses every tenant still fails ISO-2
+- [x] USG-8 gives each of its two reasons against its own toy
+- [x] ISO-3, ISO-7 and ISO-8 run after every other case, the report keeps the catalog's order, and a second run against a toy that kept a key lists it under `carry_over`
+- [x] Profiles of version 1 and 2 load and run as before, and refuse the new keys
+- [x] The engine's configuration loader allows two tenants to share an upstream credential value and still refuses any repeated client credential or a client credential used upstream; `README.md` and `/docs/Architecture.md` §2.5 reflect it
+- [x] The engine passes catalog version 3 in CI, without steps and with them, with a shared model in both profiles
+- [x] `ruff` and `mypy --strict` pass in both packages; coverage of the suite stays at 80% or more
+- [x] `conformance/README.md` is updated, with the two notes; spec 001 points to this spec for ISO-3, ISO-7, ISO-8, USG-8, the profile and the report
+- [x] This spec and the index are updated
+
+**Evidence at closing,** one line per criterion, in the order above:
+
+1. **The ADRs.** ADR-027 (case catalog v3, target profile v3 and report v2, in `9274ff3`) and ADR-028 (shared upstream credentials in Configuration v1, in `3dbb4aa`) in `docs/Architecture.md` §1, §2.5 and §4. No dependency was added.
+2. **ISO-3, ISO-7 and ISO-8 against their toys.** `conformance/src/openroi_llm_conformance/cases/isolation.py` and `conformance/tests/toys/test_isolation.py` (`test_the_correct_toy_passes_every_isolation_case_it_declares` and `test_each_of_iso_3_iso_7_and_iso_8_fails_only_against_the_toy_that_breaks_its_property`).
+3. **ISO-3 across all three fields.** `test_iso_3_checks_all_three_fields_and_names_every_one_that_failed` in `conformance/tests/toys/test_isolation.py` (`use_body_key_once` + `honor_base_url_only` reports `api_key` and `base_url` while `api_base` passes).
+4. **ISO-7 kept-key schedules and counts.** `test_iso_7_catches_kept_keys_and_reports_the_count_of_later_calls` in `conformance/tests/toys/test_isolation.py` (`kept_key_first_only` -> 1 of 20, `kept_key_twentieth_only` -> 1 of 20, `kept_key_every_second` -> 10 of 20, always -> 20 of 20).
+5. **`[shared_model]` and ISO-8's two halves.** `test_correct_toy_with_shared_model_passes_iso_8_on_both_halves`, `test_keeping_the_key_for_the_shared_model_only_fails_only_the_shared_half_of_iso_8`, `test_iso_8_runs_both_halves_and_names_both_when_both_fail`, and `test_single_tenant_with_shared_model_checks_preflight_and_keeps_iso_8_not_applicable` in `conformance/tests/toys/test_isolation.py`.
+6. **Preflight on `[shared_model]`.** `conformance/src/openroi_llm_conformance/runner.py` (`_preflight`) and `test_preflight_ends_as_setup_error_when_shared_model_arrives_with_another_credential`, `test_preflight_ends_as_setup_error_when_shared_model_is_not_configured` and `test_preflight_supports_a_shared_model_with_a_custom_upstream_name` in `conformance/tests/toys/test_runner.py`.
+7. **`recovery_seconds` and per-tenant pause.** `RecoveryTracker` in `conformance/src/openroi_llm_conformance/cases/support.py`, `test_a_target_with_a_pause_passes_err_1_to_err_3_with_recovery_seconds_and_fails_without_it` and `test_a_pause_longer_than_declared_recovery_seconds_still_fails` in `conformance/tests/toys/test_failures.py`, and `test_a_pause_that_hits_every_tenant_still_fails_iso_2_even_with_recovery_declared` and `test_another_tenants_calls_never_wait_for_a_failed_tenants_recovery` in `conformance/tests/toys/test_isolation.py`.
+8. **USG-8's two L1 failure reasons.** `conformance/src/openroi_llm_conformance/cases/usage.py` and `test_swallowing_a_broken_stream_fails_usg_8_at_l1`, `test_an_error_event_followed_by_done_fails_usg_8_with_its_own_reason` and `test_closing_a_broken_stream_with_neither_error_nor_done_fails_usg_8_at_l1` in `conformance/tests/toys/test_usage.py`.
+9. **Run order and `carry_over`.** `_Collector.pytest_collection_modifyitems` and `ordered_entries` in `conformance/src/openroi_llm_conformance/runner.py`, `test_body_injection_cases_run_last_so_an_adopted_key_does_not_fail_iso_4_in_one_run` in `conformance/tests/toys/test_isolation.py`, and `test_a_second_run_on_a_target_that_kept_a_body_key_reports_carry_over` in `conformance/tests/toys/test_runner.py`.
+10. **Profiles of version 1 and 2.** `conformance/tests/profile/test_profile.py` (`test_older_profiles_refuse_recovery_seconds`, `test_older_profiles_refuse_shared_model`, and all existing v1/v2 tests unchanged).
+11. **Shared upstream credentials in Configuration version 1.** `src/openroi_llm/config/load.py` (`_all_different`), `tests/config/test_load.py`, `README.md` (`tests/test_readme.py`), and `docs/Architecture.md` §2.5 (ADR-028).
+12. **The engine against catalog version 3.** `tests/conformance/test_conformance.py` (`engine.yaml`/`profile.toml` and `engine-steps.yaml`/`profile-steps.toml`, both at `profile_version = 3` with `[shared_model]`): 21 `pass` without steps and 23 `pass` with steps, `0 fail`, `0 not_verifiable`, `sharing_tested: true`, `carry_over: []`.
+13. **`ruff`, `mypy --strict` and coverage.** Clean in both packages: 894 passed in `conformance/` with 96.53% coverage and 10 recordings checked with 0 findings; 2,313 passed (2 POSIX-only skipped on Windows) in the engine with 100% coverage in every module of `core/` and `config/` and 99.28% overall.
+14. **`conformance/README.md` and pointers in spec 001.** `conformance/README.md` (parsed by `conformance/tests/test_readme.py`, including both notes) and `docs/specs/001-conformance-suite/spec.md`.
+15. **This spec, the plan and the index.** Marked Closed in step 7.
 
 ## Out of scope
 
@@ -227,3 +245,11 @@ Each one is a point where the Think left a gap or was wrong.
 | 3.4: the runner waits after each call in which the suite made the provider fail | The spec says which calls those are, bounds the wait at 60 seconds, and puts it in the report | A wait with no bound and no trace would hide a slow run's cause |
 | 8: a toy that uses a kept key in half of its calls fails ISO-7 in 100 runs out of 100 | Toys that use it in the first later call only, in the twentieth only, and in every second one | A toy that picks at random makes a test that can fail by chance |
 | 3.1: ISO-7 and ISO-8 fail if the key reaches the provider | They also fail when a later call is not answered 200 | ISO-3 does so today. Without it, a target that stops answering after a body call would pass |
+
+## Open items after this spec
+
+What this spec leaves open, besides its out-of-scope list. None breaks an acceptance criterion.
+
+- **One `[shared_model]` table per profile.** Profile version 3 declares at most one shared model (always replaying `chat-basic`) for ISO-8; testing multiple shared deployments or streaming shared models is left for a future router or catalog spec if needed.
+- **No automatic target restart between runs.** `carry_over` detects when an un-restarted target still holds an injected key from an earlier run and asks the operator to restart it; restarting the target stays outside the suite's scope.
+- **Inputs left for the router's Think.** The three router-conformance questions noted in `think.md` §4 stay inputs for the router spec's own Think.
