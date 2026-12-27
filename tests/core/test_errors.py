@@ -1,4 +1,4 @@
-"""The error table, version 1 (spec 002)."""
+"""The error table, version 1 (spec 002), with the code spec 003 adds: ``step_refused``."""
 
 import inspect
 import json
@@ -12,7 +12,9 @@ from openroi_llm.core.errors import (
     EngineError,
     FixedCode,
     engine_error,
+    is_step_code,
     keep_upstream_value,
+    step_refused,
     upstream_error,
     upstream_stream_error,
 )
@@ -36,13 +38,14 @@ FIXED: tuple[tuple[FixedCode, int | None, bool, str], ...] = (
 
 
 def test_the_table_has_every_code_of_the_spec() -> None:
-    assert set(ERROR_TABLE) == {code for code, *_ in FIXED} | {"upstream_error"}
+    assert set(ERROR_TABLE) == {code for code, *_ in FIXED} | {"upstream_error", "step_refused"}
     assert {entry.type for entry in ERROR_TABLE.values()} == {
         "authentication_error",
         "not_found_error",
         "invalid_request_error",
         "server_error",
         "upstream_error",
+        "refused_error",
     }
     with pytest.raises(TypeError):
         ERROR_TABLE["step_failed"] = ERROR_TABLE["unauthenticated"]  # type: ignore[index]
@@ -212,6 +215,15 @@ def test_a_canary_from_the_provider_reaches_nothing(caplog: pytest.LogCaptureFix
         ({"code": "upstream_error", "provider_status": 200}, "from 300 to 599"),
         ({"code": "step_failed", "upstream_code": "x"}, "go with a provider's error"),
         ({"code": "upstream_stream_error", "upstream_type": CANARY + " x"}, "whole numbers"),
+        ({"code": "step_refused"}, "go with step_refused"),
+        ({"code": "step_refused", "step_status": 429}, "go with step_refused"),
+        ({"code": "step_refused", "step_code": "quota"}, "go with step_refused"),
+        ({"code": "step_failed", "step_status": 503, "step_code": "quota"}, "and only with it"),
+        ({"code": "step_refused", "step_status": 500, "step_code": "quota"}, "a step refuses with"),
+        ({"code": "step_refused", "step_status": True, "step_code": "quota"}, "a step refuses"),
+        ({"code": "step_refused", "step_status": "429", "step_code": "quota"}, "a step refuses"),
+        ({"code": "step_refused", "step_status": 429, "step_code": CANARY}, "a step's code is"),
+        ({"code": "step_refused", "step_status": 429, "step_code": 7}, "a step's code is"),
     ],
 )
 def test_an_error_outside_the_table_cannot_be_built(
@@ -219,6 +231,91 @@ def test_an_error_outside_the_table_cannot_be_built(
 ) -> None:
     with pytest.raises(ValueError, match=problem) as caught:
         EngineError(**arguments)  # type: ignore[arg-type]
+    assert CANARY not in str(caught.value)
+
+
+# step_refused: the status and the code are the step's, the message is the engine's.
+
+
+@pytest.mark.parametrize(
+    ("status", "retryable"),
+    [
+        (400, False),
+        (403, False),
+        (404, False),
+        (409, False),
+        (413, False),
+        (422, False),
+        (429, True),
+        (503, True),
+    ],
+)
+def test_a_refusal_takes_the_steps_status_and_code(status: int, retryable: bool) -> None:
+    error = step_refused(status, "quota_exceeded")
+
+    assert error.status == status
+    assert error.retryable is retryable
+    assert error.type == "refused_error"
+    body = {
+        "error": {
+            "message": "A step of the engine refused the call.",
+            "type": "refused_error",
+            "code": "step_refused",
+            "retryable": retryable,
+            "step_code": "quota_exceeded",
+        }
+    }
+    assert json.loads(error.json_bytes()) == body
+    assert error.stream_event() == b"data: " + error.json_bytes() + b"\n\n"
+    assert error.json_bytes().isascii()
+
+
+def test_the_table_gives_a_refusal_no_status_of_its_own() -> None:
+    assert ERROR_TABLE["step_refused"].status is None
+    with pytest.raises(ValueError, match="go with step_refused"):
+        engine_error("step_refused")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("status", [200, 401, 402, 500, 502, 504, 0, -429, 4290])
+def test_a_refusal_with_another_status_cannot_be_built(status: int) -> None:
+    with pytest.raises(ValueError, match="a step refuses with"):
+        step_refused(status, "quota")
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["a", "quota", "quota_exceeded", "q1", "a" * 48, "a_", "a__b", "x9_y8"],
+)
+def test_a_steps_code_is_a_short_lowercase_word(code: str) -> None:
+    assert is_step_code(code)
+    assert step_refused(403, code).body()["error"]["step_code"] == code
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "",
+        "a" * 49,
+        "Quota",
+        "QUOTA",
+        "1quota",
+        "_quota",
+        "quota-exceeded",
+        "quota exceeded",
+        "quota.exceeded",
+        "quota\n",
+        "cuota_ñ",
+        CANARY,
+        None,
+        7,
+        b"quota",
+        ["quota"],
+    ],
+)
+def test_a_code_of_another_shape_is_not_a_steps_code(code: object) -> None:
+    assert not is_step_code(code)
+    with pytest.raises(ValueError, match=r"a step's (code is|status and code go)") as caught:
+        step_refused(403, code)  # type: ignore[arg-type]
     assert CANARY not in str(caught.value)
 
 

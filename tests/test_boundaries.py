@@ -20,6 +20,9 @@
 - **One module reads YAML** (ADR-024): only ``config/_yaml.py`` imports ``yaml``.
 - **One module runs the ASGI server** (ADR-020): only the start command,
   ``server/start.py``, imports ``uvicorn``; the ASGI application does not.
+- **The public steps module only names the contract** (ADR-025): ``openroi_llm.steps``
+  imports from ``core/`` and ``usage/`` and from nowhere else, so that a step's
+  author who imports it pulls in no server, no configuration and no provider.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
 
@@ -54,6 +57,7 @@ FORBIDDEN_BY_LAYER = {
     ),
     "sink": ("openroi_llm.config", "openroi_llm.server", "uvicorn"),
 }
+ONLY_ALLOWED_BY_MODULE = {"openroi_llm.steps": ("openroi_llm.core", "openroi_llm.usage")}
 YAML_MODULE = "openroi_llm.config._yaml"
 UVICORN_MODULE = "openroi_llm.server.start"
 
@@ -138,6 +142,13 @@ def violations(src_root: Path) -> dict[str, list[str]]:
             path.read_text(encoding="utf-8"), module, is_package=path.name == "__init__.py"
         )
         hits = [name for name in imports if any(_within(name, rule) for rule in forbidden)]
+        allowed = ONLY_ALLOWED_BY_MODULE.get(module)
+        if allowed is not None:
+            hits += [
+                name
+                for name in imports
+                if name not in hits and not any(_within(name, rule) for rule in allowed)
+            ]
         if hits:
             found[path.relative_to(src_root).as_posix()] = hits
     return found
@@ -179,6 +190,10 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm/core/emit.py": "from openroi_llm.sink import JsonLinesSink\n",
             "openroi_llm/logging.py": "from .config import model\nimport uvicorn\n",
             "openroi_llm/sink.py": "from openroi_llm.config.model import EventsConfig\n",
+            "openroi_llm/steps.py": (
+                "import json\nfrom openroi_llm.core.steps import Pass\n"
+                "from openroi_llm.providers import openai\nfrom .logging import log_call\n"
+            ),
         },
     )
     assert violations(tmp_path) == {
@@ -213,6 +228,13 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm.config.model",
             "openroi_llm.config.model.EventsConfig",
         ],
+        "openroi_llm/steps.py": [
+            "json",
+            "openroi_llm.providers",
+            "openroi_llm.providers.openai",
+            "openroi_llm.logging",
+            "openroi_llm.logging.log_call",
+        ],
     }
 
 
@@ -231,6 +253,10 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         ("openroi_llm/core/call.py", "from openroi_llm.logging import log_call\n"),
         ("openroi_llm/sink.py", "from openroi_llm.logging import log_event_not_written\n"),
         ("openroi_llm/config/model.py", "from openroi_llm.logging import LogLevel\n"),
+        (
+            "openroi_llm/steps.py",
+            "from openroi_llm.core.steps import Pass\nfrom .usage.counters import Counters\n",
+        ),
     ],
 )
 def test_the_check_allows_other_imports(tmp_path: Path, name: str, source: str) -> None:

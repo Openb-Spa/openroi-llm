@@ -1,14 +1,16 @@
-"""The error table, version 1 (spec 002): every error the engine answers.
+"""The error table, version 1 (specs 002 and 003): every error the engine answers.
 
 One place defines each code: its status, whether a client may retry, its
 ``type`` and its fixed message. The body is
 ``{"error": {"message", "type", "code", "retryable"}}``, plus ``upstream_code``
 and ``upstream_type`` for an error of the provider when its own ``code`` or
-``type`` is a whole number or a short word.
+``type`` is a whole number or a short word, and ``step_code`` for a call a
+step refused (``step_refused``, added by spec 003).
 
 No function here accepts a message: a message is always the engine's own fixed
 text. A provider's message can quote the prompt (Constitution §1.8), so it has
-no way in.
+no way in, and neither has a step's: a step refuses with a status and a short
+code of a fixed shape.
 """
 
 import json
@@ -26,6 +28,7 @@ ErrorCode = Literal[
     "invalid_request",
     "credential_in_body",
     "step_failed",
+    "step_refused",
     "internal_error",
     "upstream_error",
     "upstream_timeout",
@@ -39,6 +42,7 @@ ErrorType = Literal[
     "invalid_request_error",
     "server_error",
     "upstream_error",
+    "refused_error",
 ]
 FixedCode = Literal[
     "unauthenticated",
@@ -54,12 +58,18 @@ FixedCode = Literal[
     "upstream_invalid_response",
     "upstream_stream_error",
 ]
-"""Every code but ``upstream_error``, whose status comes from the provider."""
+"""Every code but ``upstream_error``, whose status comes from the provider, and
+``step_refused``, whose status comes from the step."""
 
 UPSTREAM_NUMBER_MAX: Final = 999_999_999
 """A provider's ``code`` or ``type`` that is a whole number is kept up to 9 digits."""
 
+REFUSAL_STATUSES: Final = frozenset({400, 403, 404, 409, 413, 422, 429, 503})
+"""The statuses a step may refuse a call with."""
+
 _SHORT_WORD = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_STEP_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_RETRYABLE_REFUSALS = frozenset({429, 503})
 _RETRYABLE_UPSTREAM = frozenset({408, 429})
 
 
@@ -69,7 +79,8 @@ class ErrorEntry:
 
     status: int | None
     """``None`` for ``upstream_stream_error``, sent as an event after the client's 200,
-    and for ``upstream_error``, which takes the provider's status."""
+    for ``upstream_error``, which takes the provider's status, and for
+    ``step_refused``, which takes the step's."""
     type: ErrorType
     retryable: bool
     message: str
@@ -98,6 +109,9 @@ ERROR_TABLE: Final[Mapping[ErrorCode, ErrorEntry]] = MappingProxyType(
             "come from the configuration only.",
         ),
         "step_failed": ErrorEntry(503, "server_error", True, "A step of the engine failed."),
+        "step_refused": ErrorEntry(
+            None, "refused_error", False, "A step of the engine refused the call."
+        ),
         "internal_error": ErrorEntry(500, "server_error", False, "The engine failed."),
         "upstream_error": ErrorEntry(
             None, "upstream_error", False, "The provider answered with status {status}."
@@ -132,24 +146,45 @@ def keep_upstream_value(value: object) -> int | str | None:
     return None
 
 
+def is_refusal_status(value: object) -> bool:
+    """Whether ``value`` is a status a step may refuse a call with."""
+    return type(value) is int and value in REFUSAL_STATUSES
+
+
+def is_step_code(value: object) -> bool:
+    """Whether ``value`` is a step's own code: 1 to 48 lowercase letters, digits and
+    ``_``, starting with a letter."""
+    return type(value) is str and _STEP_CODE.fullmatch(value) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class EngineError:
     """An error of the table, ready to send.
 
-    Build one with ``engine_error``, ``upstream_error`` or ``upstream_stream_error``.
-    ``provider_status`` is set for ``upstream_error`` only. ``upstream_code`` and
-    ``upstream_type`` are set for the provider's errors only, and only to values
-    ``keep_upstream_value`` keeps.
+    Build one with ``engine_error``, ``upstream_error``, ``upstream_stream_error``
+    or ``step_refused``. ``provider_status`` is set for ``upstream_error`` only.
+    ``upstream_code`` and ``upstream_type`` are set for the provider's errors only,
+    and only to values ``keep_upstream_value`` keeps. ``step_status`` and
+    ``step_code`` are set for ``step_refused``, and only for it.
     """
 
     code: ErrorCode
     provider_status: int | None = None
     upstream_code: int | str | None = None
     upstream_type: int | str | None = None
+    step_status: int | None = None
+    step_code: str | None = None
 
     def __post_init__(self) -> None:
         if self.code not in ERROR_TABLE:
             raise ValueError("not a code of the error table")
+        refused = self.code == "step_refused"
+        if refused != (self.step_status is not None) or refused != (self.step_code is not None):
+            raise ValueError("a step's status and code go with step_refused, and only with it")
+        if refused and not is_refusal_status(self.step_status):
+            raise ValueError("a step refuses with 400, 403, 404, 409, 413, 422, 429 or 503")
+        if refused and not is_step_code(self.step_code):
+            raise ValueError("a step's code is 1 to 48 lowercase letters, digits and '_'")
         if (self.code == "upstream_error") != (self.provider_status is not None):
             raise ValueError("a provider status goes with upstream_error, and only with it")
         if self.provider_status is not None and (
@@ -170,9 +205,15 @@ class EngineError:
 
     @property
     def status(self) -> int | None:
-        """The status to answer with; ``None`` for an error sent inside a stream."""
+        """The status to answer with; ``None`` for an error sent inside a stream.
+
+        A refusal keeps its step's status here; on a stream that has started it is
+        sent as an event, and the status is not used.
+        """
         if self.provider_status is not None:
             return 502 if self.provider_status < 400 else self.provider_status
+        if self.step_status is not None:
+            return self.step_status
         return self._entry.status
 
     @property
@@ -181,6 +222,8 @@ class EngineError:
 
     @property
     def retryable(self) -> bool:
+        if self.step_status is not None:
+            return self.step_status in _RETRYABLE_REFUSALS
         if self.provider_status is None:
             return self._entry.retryable
         status = self.provider_status
@@ -202,6 +245,8 @@ class EngineError:
             error["upstream_code"] = self.upstream_code
         if self.upstream_type is not None:
             error["upstream_type"] = self.upstream_type
+        if self.step_code is not None:
+            error["step_code"] = self.step_code
         return {"error": error}
 
     def json_bytes(self) -> bytes:
@@ -243,3 +288,12 @@ def upstream_stream_error(
         upstream_code=keep_upstream_value(upstream_code),
         upstream_type=keep_upstream_value(upstream_type),
     )
+
+
+def step_refused(status: int, step_code: str) -> EngineError:
+    """``step_refused``: a step refused the call, with its status and its own code.
+
+    Raises ``ValueError`` for a status or a code outside the contract: the runner
+    checks both before it accepts a refusal.
+    """
+    return EngineError("step_refused", step_status=status, step_code=step_code)
