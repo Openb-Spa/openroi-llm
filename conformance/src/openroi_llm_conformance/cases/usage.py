@@ -12,6 +12,8 @@ observation schema. Without a record source those cases are not verifiable.
 A case with both levels appears twice in the report, once per level.
 """
 
+import json
+
 from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.cases.support import (
     Context,
@@ -298,6 +300,20 @@ def _break_stream(conformance: Context) -> tuple[Tenant, str]:
     return tenant, model
 
 
+def _error_before_done(stream: StreamResult) -> bool:
+    """Whether an explicit error event arrived before the first ``[DONE]``."""
+    for data in stream.events:
+        if data == "[DONE]":
+            return False
+        try:
+            value = json.loads(data)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and "error" in value:
+            return True
+    return False
+
+
 @case("USG-8", level="L1")
 def test_usg_8_a_broken_provider_stream_is_a_terminal_error_for_the_client(
     conformance: Context,
@@ -306,8 +322,10 @@ def test_usg_8_a_broken_provider_stream_is_a_terminal_error_for_the_client(
 
     The fake provider drops the connection after a few events. The client
     must see either a transport error or an explicit error event, and must not
-    see ``[DONE]``. A target that holds the stream back and answers with an
-    error status instead also tells the client.
+    see ``[DONE]``: ``[DONE]`` marks a complete answer, so a client that waits
+    for it and skips unknown events takes a cut answer for a whole one. A target
+    that holds the stream back and answers with an error status instead also
+    tells the client.
     """
     tenant, _ = _break_stream(conformance)
     stream = conformance.stream(tenant, "chat-stream-usage")
@@ -316,17 +334,27 @@ def test_usg_8_a_broken_provider_stream_is_a_terminal_error_for_the_client(
     if stream.status != 200 and not stream.saw_done:
         # A target that holds the stream back may answer with an error status instead.
         return
+    saw_error = stream.error_event()
     if stream.saw_done:
+        if _error_before_done(stream):
+            fail(
+                "the provider's stream was cut short: the client was told of the error, and "
+                "then told with [DONE] that the answer was complete",
+                events_received=len(stream.events),
+                error_event_seen=True,
+            )
         fail(
-            "the provider's stream was cut short, and the client's stream still ended "
-            "with [DONE] as if it were complete",
+            "the provider's stream was cut short: the stream ended with [DONE] and nothing "
+            "told the client that it was cut",
             events_received=len(stream.events),
+            error_event_seen=saw_error,
         )
-    if stream.transport_error is None and not stream.error_event():
+    if stream.transport_error is None and not saw_error:
         fail(
             "the provider's stream was cut short, and the client's stream just stopped: "
             "no transport error and no error event told the client",
             events_received=len(stream.events),
+            error_event_seen=False,
         )
 
 

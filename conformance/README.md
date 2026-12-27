@@ -257,7 +257,7 @@ Version 3 splits ISO-3 into ISO-3, ISO-7 and ISO-8, runs those three after every
 | USG-5 | L1 | Streamed tool call: the usage matches the recording |
 | USG-6 | L1 | Embeddings: the usage matches the recording |
 | USG-7 | L2 | A client that disconnects mid-stream still leaves a record, with its outcome marked |
-| USG-8 | L1, L2 | A stream the provider breaks gives the client a terminal error, never `[DONE]`, and leaves a record |
+| USG-8 | L1, L2 | A stream the provider breaks gives the client a terminal error (a transport error, an error event or an error status) and never `[DONE]` (`[DONE]` marks a complete answer, so a client waiting for it and skipping unknown events would take a cut answer for a whole one; L1 tells apart `[DONE]` with no error event before it from an error event followed by `[DONE]`), and leaves a record |
 
 **Declared failures (ERR).**
 

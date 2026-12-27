@@ -120,6 +120,10 @@ class Behavior:
     no_record_on_disconnect: bool = False
     # USG-8: when the provider's stream breaks, end the client's stream as if it were complete.
     swallow_stream_error: bool = False
+    # USG-8: when the provider's stream breaks, send an error event and then [DONE].
+    error_event_then_done_on_stream_break: bool = False
+    # USG-8: when the provider's stream breaks, close the HTTP response cleanly with nothing else.
+    close_broken_stream_cleanly: bool = False
     # ERR-1: answer a provider error with a body that has no OpenAI error object.
     reshape_errors: bool = False
     # ERR-1: answer every provider error with 502, whatever its status.
@@ -730,6 +734,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._chunk(b"data: [DONE]\n\n")
             self._end_stream()
             return "ok", raw_usage
+        if broken and behavior.error_event_then_done_on_stream_break:
+            # Broken on purpose: an error event, and then [DONE] marking the answer complete.
+            self._chunk(b'data: {"error":{"message":"Upstream stream broke.","code":"broken"}}\n\n')
+            self._chunk(b"data: [DONE]\n\n")
+            self._end_stream()
+            return "upstream_stream_error", raw_usage
+        if broken and behavior.close_broken_stream_cleanly:
+            # Broken on purpose: chunked response closed cleanly with neither error nor [DONE].
+            self._end_stream()
+            return "upstream_stream_error", raw_usage
         if broken:
             # Cut the client's stream too: no end of the response, so the client sees an error.
             self.close_connection = True
