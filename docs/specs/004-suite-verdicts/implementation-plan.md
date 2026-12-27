@@ -1,6 +1,6 @@
 # Implementation plan — 004 Conformance suite: verdicts that tell causes apart
 
-**Status:** Proposed, waiting for the General Manager's approval. No source code is written before this plan is approved and committed (PAD §6), nor before spec 003 closes.
+**Status:** Approved by the General Manager on 2026-12-26 (with Option A: shared upstream credentials in Configuration version 1). No source code is written before this plan is approved and committed (PAD §6), nor before spec 003 closes.
 
 **Date:** 2026-12-26.
 
@@ -8,23 +8,27 @@
 
 See `think.md` in this folder: the five gaps (section 1), what exists today (section 2), the clauses (section 6) and the risks (section 7). Q-1 to Q-7 were answered on 2026-12-26, each with the recommended option. `spec.md` was approved the same day, and prevails over the Think where its last section says so.
 
-Four facts of the suite's code shape the steps:
+Four facts of the suite's code and one of the engine's shape the steps:
 
 - **A profile is loaded in one place,** `profile.py`. If the loader accepted a key that the run does not use yet, a profile would declare something and nothing would happen. So each of the two new parts of the profile lands in the step that uses it. Version 3 is complete at step 4. Nothing is published in between (Constitution §1.19).
 - **The run's order is pytest's collection order,** and `runner.py` already filters it for a run of some cases. The two groups are a sort in the same hook.
 - **The fake provider's log already records every synthetic key seen anywhere in a request.** ISO-7, ISO-8 and `carry_over` read that log; the fake provider does not change for them.
 - **The spec's guess that the engine passes the stricter cases** is checked at step 1, the first step with a case to run. If it does not hold, the fix is a change to the engine in a step of its own, before step 2.
+- **Spec 002's configuration loader refuses an upstream credential value used by two tenants** (`_all_different` in `src/openroi_llm/config/load.py`). For both profiles of the engine's conformance run to declare `[shared_model]` as the spec asks, Configuration version 1 widens in step 5 to allow tenants to share an upstream credential value while keeping every client credential distinct from every other credential, client or upstream. `ClientPool` already isolates HTTP clients per `(tenant, origin)` (Constitution §1.12).
 
 ## Steps
 
 Each step is one coupled commit (PAD §5), on branch `feat/004-suite-verdicts`, and each is merged through its own pull request, as in specs 001 to 003. Commit format: `[004-suite-verdicts] <imperative verb> <what changed>`. After every step, both packages pass `ruff`, `ruff format --check`, `mypy --strict` and their tests, with coverage at 80% or more, and the engine passes the conformance suite (Constitution §1.17). No step adds a dependency. Each step updates `conformance/README.md` for what it changes: the suite's tests parse the README's examples.
 
-### 0. Decision before code (docs only)
+### 0. Decisions before code (docs only, one commit each)
 
 The next free ADR number is 027.
 
-- **ADR-027: the suite's contracts after spec 004.** Case catalog version 3, target profile version 3 and report version 2: what each adds, and that the suite reads the older profiles.
-- Files: `docs/Architecture.md` (§1 for the suite, §4).
+0.1. **ADR-027: the suite's contracts after spec 004.** Case catalog version 3, target profile version 3 and report version 2: what each adds, and that the suite reads the older profiles.
+   - Files: `docs/Architecture.md` (§1 for the suite, §4).
+
+0.2. **ADR-028: shared upstream credentials in Configuration, version 1.** Tenants may share an upstream credential value (for example, on a shared deployment); every client credential still differs from every other credential, client or upstream, and HTTP client pools stay per `(tenant, origin)` (Constitution §1.12). A compatible widening of Configuration version 1.
+   - Files: `docs/Architecture.md` (§2.5, §4).
 
 ### 1. ISO-3, ISO-7 and ISO-8, and the order of the run
 
@@ -50,22 +54,27 @@ The next free ADR number is 027.
 - Files: `conformance/src/openroi_llm_conformance/profile.py` (`[shared_model]`; version 3 is now complete), `runner.py` (the shared model in the model table, and the preflight's call per tenant), `cases/isolation.py` (the second half of ISO-8), `report.py` (`sharing_tested`), `conformance/examples/toy-gateway.toml`, `conformance/tests/profile/test_profile.py`, `conformance/tests/toys/` (a toy that serves a shared model, and one that keeps the key for the shared model only), `conformance/README.md` (the table, and the two notes of the spec: the `{ upstream, case }` form and what L2 needs).
 - Test: a shared credential that is not synthetic, or that repeats another of the profile, is refused; a client model that is also a key of `[models]` is refused. The preflight ends the run as a setup error when a tenant's call to the shared model arrives with another credential. ISO-8 is judged on both halves; the toy that keeps the key for the shared model only fails the shared half alone, and ISO-7 passes against it. Without the table, `sharing_tested` is `false` and the note is present. With one tenant, the preflight checks the shared model and ISO-8 is `not_applicable`.
 
-### 5. The engine against catalog version 3
+### 5. Shared upstream credentials in the engine's configuration
+
+- Files: `src/openroi_llm/config/load.py` (`_all_different`), `tests/config/test_load.py`, `README.md` (client credentials are not shared across tenants or with upstream; tenants may share an upstream credential).
+- Test: two tenants naming the same upstream environment variable, or two variables with the same value, load and each tenant receives that `Secret`; two tenants with the same client value, a client value listed twice, and a client value used upstream (by the same tenant or another) are still refused without showing the value; `tests/test_readme.py` passes.
+
+### 6. The engine against catalog version 3
 
 - Files: `tests/conformance/engine.yaml` and `engine-steps.yaml` (a shared model: each tenant names the same upstream credential for it), `tests/conformance/profile.toml` and `profile-steps.toml` (version 3, with `[shared_model]`), `tests/conformance/test_conformance.py` (`sharing_tested` is `true`, `carry_over` is empty), `docs/specs/001-conformance-suite/spec.md` (pointers to this spec for ISO-3, ISO-7, ISO-8, USG-8, the profile and the report).
 - Test: both runs pass every applicable case, ISO-8 on both halves. Evidence: both reports in the pull request and in CI's log.
 
-### 6. Close the spec
+### 7. Close the spec
 
-- Files: `docs/specs/004-suite-verdicts/spec.md` (criteria checked with their evidence, open items, status Closed), this plan (status Closed), `docs/specs/README.md`, `docs/Architecture.md` if a step had to decide something the ADR did not.
+- Files: `docs/specs/004-suite-verdicts/spec.md` (criteria checked with their evidence, open items, status Closed), this plan (status Closed), `docs/specs/README.md`, `docs/Architecture.md` if a step had to decide something the ADRs did not.
 - Test: full suite and CI green in both packages.
 
 ## Documentation updates
 
-- `docs/Architecture.md`: ADR-027 (step 0).
-- `docs/specs/004-suite-verdicts/spec.md`: status (steps 1 and 6), criteria (step 6), and any choice a step has to make where the contract leaves one, in that step's commit.
-- `docs/specs/001-conformance-suite/spec.md`: the pointers (step 5).
-- `conformance/README.md`: steps 1 to 4.
+- `docs/Architecture.md`: ADR-027 and ADR-028, and §2.5 (step 0).
+- `docs/specs/004-suite-verdicts/spec.md`: status (steps 1 and 7), criteria (step 7), and any choice a step has to make where the contract leaves one, in that step's commit.
+- `docs/specs/001-conformance-suite/spec.md`: the pointers (step 6).
+- `conformance/README.md`: steps 1 to 4; `README.md`: step 5.
 
 ## Risks covered
 
@@ -75,14 +84,15 @@ The next free ADR number is 027.
 | A new version right after spec 003's | 0, 3, 4: the suite reads the older profiles |
 | A new property with no toy that breaks it | 1, 2, 3, 4 |
 | Moving ISO-3 changes the order existing tests expect | 1 |
-| The engine does not pass the stricter cases unchanged | 1, 5 |
+| The engine does not pass the stricter cases unchanged | 1, 5, 6 |
 
-Two risks this plan adds:
+Three risks this plan adds:
 
 | Risk | Step |
 |---|---|
 | A key the loader accepts before the run uses it | The order: each part of profile version 3 lands with its use |
 | A test of the recovery wait that fails on a slow clock | 3: short pauses, and slack in what is asserted |
+| Shared upstream credentials loosen client-credential uniqueness or tenant pool isolation | 5: client credentials stay unique and distinct from upstream; `ClientPool` remains keyed by `(tenant, origin)` |
 
 ## Not covered by this plan
 
