@@ -1,6 +1,6 @@
 # 004 — Conformance suite, verdicts that tell causes apart: Think
 
-**Status:** Waiting for the General Manager's answers (section 10). Think phase of TPEV (PAD §6). No code.
+**Status:** Reviewed by the General Manager on 2026-12-26: every open question answered, each with the recommended option (section 10). The spec is written from this analysis, and lists where it departs from it. Think phase of TPEV (PAD §6). No code.
 
 **Date:** 2026-12-21.
 
@@ -167,6 +167,8 @@ None new.
 - New cases for the router: they belong to its spec.
 
 ## 10. Open questions for the General Manager
+
+Answered on 2026-12-26: the recommended option for each of the seven.
 
 - **[Q-1] Order with spec 003.** This is its own spec, run after spec 003 closes, and it takes version 3 of the catalog, the profile and the report (recommended); or its suite changes go into spec 003's steps 1 and 2 now, as part of version 2, which changes an approved spec and its plan?
 - **[Q-2] ISO-3.** Three cases, ISO-3, ISO-7 and ISO-8, with 20 later calls each (recommended); or one case that reports the three properties in its evidence?
