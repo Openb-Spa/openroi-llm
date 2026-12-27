@@ -1,8 +1,8 @@
 # 004 — Conformance suite: verdicts that tell causes apart
 
-**Status:** Draft. Written on 2026-12-26 from the Think in `think.md`, whose open questions the General Manager answered that day with the recommended option each. It is not approved: no code is written from it. It is executed after spec 003 closes, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** Approved by the General Manager on 2026-12-26 (including the Configuration version 1 widening for shared upstream credentials). Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It is executed after spec 003 closes, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
-**Package:** `openroi-llm-conformance`, the suite. The engine changes only in the configuration and the profiles of its own conformance run.
+**Packages:** `openroi-llm-conformance`, the suite, and `openroi-llm`, the engine, to let tenants share an upstream credential in the configuration and for the configurations and profiles of its conformance run.
 
 ## Purpose
 
@@ -36,7 +36,8 @@ No rule of spec 001 is loosened. A target that passed every case before may fail
 | Report | 2 | `sharing_tested` and `carry_over` |
 | Observation schema | 2 | Unchanged |
 | Wire recordings | 1 | Unchanged: no recording is added |
-| The engine's contracts | as in spec 003 | Unchanged |
+| Configuration (engine) | 1 | Compatible widening: tenants may share an upstream credential value. Client credentials still differ from every other credential |
+| The engine's other contracts | as in spec 003 | Unchanged |
 
 ### ISO-3, ISO-7 and ISO-8
 
@@ -160,7 +161,7 @@ The evidence says whether an error event was seen. The L2 half is unchanged.
 
 The engine keeps nothing from a request and never sends `[DONE]` after an error, so no change to it is expected. The plan checks that first. If it does not hold, the fix is a change to the engine under this spec.
 
-Both profiles of the engine's run become version 3 and declare a shared model: in the engine's configuration, each tenant names the same upstream credential for that model. They declare no `recovery_seconds`: the engine has no pause.
+Both profiles of the engine's run become version 3 and declare a shared model: in the engine's configuration, each tenant names the same upstream credential for that model. Configuration version 1 widens so that an upstream credential value may be used by more than one tenant; every client credential still differs from every other credential, client or upstream, and each tenant still reaches the provider through its own HTTP client pool (§1.12). They declare no `recovery_seconds`: the engine has no pause.
 
 ## Business rules
 
@@ -188,7 +189,7 @@ Both profiles of the engine's run become version 3 and declare a shared model: i
 
 ## Acceptance criteria
 
-- [ ] An ADR in `/docs/Architecture.md` for version 3 of the case catalog and the target profile, and version 2 of the report
+- [ ] ADRs in `/docs/Architecture.md` for version 3 of the case catalog and the target profile and version 2 of the report, and for shared upstream credentials in Configuration version 1
 - [ ] ISO-3, ISO-7 and ISO-8 pass against the correct toy gateway. Each fails against the toy that breaks its property, and the other two pass against that toy
 - [ ] ISO-3 reports all three fields against a toy that fails on `api_key` and on `base_url`
 - [ ] A toy that uses a kept key in one later call only, the first or the twentieth, fails ISO-7; a toy that uses it in every second call fails it, and the reason gives the count
@@ -198,6 +199,7 @@ Both profiles of the engine's run become version 3 and declare a shared model: i
 - [ ] USG-8 gives each of its two reasons against its own toy
 - [ ] ISO-3, ISO-7 and ISO-8 run after every other case, the report keeps the catalog's order, and a second run against a toy that kept a key lists it under `carry_over`
 - [ ] Profiles of version 1 and 2 load and run as before, and refuse the new keys
+- [ ] The engine's configuration loader allows two tenants to share an upstream credential value and still refuses any repeated client credential or a client credential used upstream; `README.md` and `/docs/Architecture.md` §2.5 reflect it
 - [ ] The engine passes catalog version 3 in CI, without steps and with them, with a shared model in both profiles
 - [ ] `ruff` and `mypy --strict` pass in both packages; coverage of the suite stays at 80% or more
 - [ ] `conformance/README.md` is updated, with the two notes; spec 001 points to this spec for ISO-3, ISO-7, ISO-8, USG-8, the profile and the report
