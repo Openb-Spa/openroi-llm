@@ -7,6 +7,8 @@ import pytest
 
 from openroi_llm_conformance.profile import (
     PROFILE_VERSION,
+    PROFILE_VERSIONS,
+    ExtensionFailure,
     ModelMapping,
     ProfileError,
     RateLimit,
@@ -82,7 +84,10 @@ def _changed(old: str, new: str) -> str:
 def test_a_valid_profile_loads() -> None:
     profile = parse_profile(VALID, source="profile.toml")
 
-    assert profile.version == PROFILE_VERSION == 1
+    assert profile.version == 1
+    assert PROFILE_VERSION == 2
+    assert PROFILE_VERSIONS == (1, 2)
+    assert profile.extension_failures == ()
     assert profile.name == "a-gateway"
     assert profile.target_base_url == "http://127.0.0.1:8080/v1"
     assert (profile.provider_host, profile.provider_port, profile.attacker_port) == (
@@ -203,7 +208,8 @@ def test_a_credential_that_is_not_synthetic_is_refused_and_not_repeated(
 @pytest.mark.parametrize(
     ("old", "new", "where"),
     [
-        ("profile_version = 1", "profile_version = 2", "profile_version"),
+        ("profile_version = 1", "profile_version = 3", "profile_version"),
+        ("profile_version = 1", "profile_version = 0", "profile_version"),
         ("profile_version = 1", "profile_version = true", "profile_version"),
         ('name = "a-gateway"', "", "name"),
         ('name = "a-gateway"', 'name = " "', "name"),
@@ -507,3 +513,168 @@ def test_errors_pass_through_unless_a_status_map_says_otherwise() -> None:
 )
 def test_the_error_status_map_is_checked(text: str, where: str) -> None:
     assert _error(text).where == where
+
+
+# Version 2: version 1 plus the optional list of tenants whose calls fail in a step.
+
+EXTENSION_FAILURES = """
+[[extension_failures]]
+name = "tenant-step-closed"
+client_credential = "sk-conf-client-step-closed"
+upstream_credentials = ["sk-conf-upstream-step-closed"]
+mode = "closed"
+status = 429
+
+[[extension_failures]]
+name = "tenant-step-open"
+client_credential = "sk-conf-client-step-open"
+upstream_credentials = ["sk-conf-upstream-step-open"]
+mode = "open"
+"""
+
+VALID_2 = VALID.replace("profile_version = 1", "profile_version = 2")
+WITH_FAILURES = VALID_2 + EXTENSION_FAILURES
+
+
+def _changed_2(old: str, new: str) -> str:
+    assert WITH_FAILURES.count(old) == 1, old
+    return WITH_FAILURES.replace(old, new)
+
+
+def test_a_version_2_profile_without_the_list_loads_as_version_1_does() -> None:
+    first = parse_profile(VALID, source="profile.toml")
+    second = parse_profile(VALID_2, source="profile.toml")
+
+    assert second.version == 2
+    assert second.extension_failures == ()
+    assert second.tenants == first.tenants
+    assert second.models == first.models
+
+
+def test_a_version_2_profile_declares_the_tenants_whose_calls_fail_in_a_step() -> None:
+    profile = parse_profile(WITH_FAILURES, source="profile.toml")
+
+    assert profile.version == 2
+    assert profile.extension_failures == (
+        ExtensionFailure(
+            name="tenant-step-closed",
+            client_credential="sk-conf-client-step-closed",
+            upstream_credentials=("sk-conf-upstream-step-closed",),
+            mode="closed",
+            status=429,
+        ),
+        ExtensionFailure(
+            name="tenant-step-open",
+            client_credential="sk-conf-client-step-open",
+            upstream_credentials=("sk-conf-upstream-step-open",),
+            mode="open",
+            status=None,
+        ),
+    )
+    # They are apart from the tenants: the preflight and the other cases never use them.
+    assert [tenant.name for tenant in profile.tenants] == ["tenant-a", "tenant-b"]
+    assert profile.extension_failures[0].tenant == Tenant(
+        "tenant-step-closed", "sk-conf-client-step-closed", ("sk-conf-upstream-step-closed",)
+    )
+
+
+def test_a_closed_failure_is_answered_503_unless_the_profile_says_otherwise() -> None:
+    profile = parse_profile(_changed_2("status = 429\n", ""), source="profile.toml")
+
+    assert profile.extension_failures[0].status == 503
+
+
+@pytest.mark.parametrize("status", [400, 599])
+def test_the_status_of_a_closed_failure_goes_from_400_to_599(status: int) -> None:
+    profile = parse_profile(_changed_2("status = 429", f"status = {status}"), source="p")
+
+    assert profile.extension_failures[0].status == status
+
+
+def test_a_version_1_profile_refuses_the_list() -> None:
+    error = _error(VALID + EXTENSION_FAILURES)
+
+    assert error.where == "extension_failures"
+    assert error.detail == "unknown key"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "where", "detail"),
+    [
+        # A name or a credential repeated anywhere in the profile.
+        ('name = "tenant-step-open"', 'name = "tenant-a"', "[1].name", "must be different"),
+        (
+            'name = "tenant-step-open"',
+            'name = "tenant-step-closed"',
+            "[1].name",
+            "must be different",
+        ),
+        (
+            '"sk-conf-client-step-open"',
+            '"sk-conf-client-b"',
+            "[1].upstream_credentials",
+            "must be different from all the others",
+        ),
+        (
+            '["sk-conf-upstream-step-open"]',
+            '["sk-conf-t1-b"]',
+            "[1].upstream_credentials",
+            "must be different from all the others",
+        ),
+        (
+            '["sk-conf-upstream-step-open"]',
+            '["sk-conf-upstream-step-closed"]',
+            "[1].upstream_credentials",
+            "must be different from all the others",
+        ),
+        (
+            '["sk-conf-upstream-step-open"]',
+            '["sk-conf-client-step-open"]',
+            "[1].upstream_credentials",
+            "must be different from all the others",
+        ),
+        # The mode and the status.
+        ('mode = "open"', 'mode = "open"\nstatus = 503', "[1].status", "closed"),
+        ('mode = "open"', 'mode = "shut"', "[1].mode", '"closed" or "open"'),
+        ('mode = "open"', "mode = true", "[1].mode", '"closed" or "open"'),
+        ('mode = "open"\n', "", "[1].mode", "is required"),
+        ("status = 429", "status = 399", "[0].status", "from 400 to 599"),
+        ("status = 429", "status = 600", "[0].status", "from 400 to 599"),
+        ("status = 429", 'status = "503"', "[0].status", "from 400 to 599"),
+        ("status = 429", "status = true", "[0].status", "from 400 to 599"),
+        # The entry itself.
+        ('mode = "open"', 'mode = "open"\nextra = 1', "[1].extra", "unknown key"),
+        ('name = "tenant-step-open"\n', "", "[1].name", "is required"),
+        (
+            '["sk-conf-upstream-step-open"]',
+            "[]",
+            "[1].upstream_credentials",
+            "at least one key",
+        ),
+    ],
+)
+def test_the_entries_of_the_list_are_checked(old: str, new: str, where: str, detail: str) -> None:
+    error = _error(_changed_2(old, new))
+
+    assert error.where == f"extension_failures{where}"
+    assert detail in error.detail
+
+
+@pytest.mark.parametrize("field", ["client", "upstream"])
+def test_a_credential_of_the_list_that_is_not_synthetic_is_refused_and_not_repeated(
+    field: str,
+) -> None:
+    credential = "sk-" + "proj-" + "a1b2c3d4" * 5
+    old = '"sk-conf-client-step-open"' if field == "client" else '"sk-conf-upstream-step-open"'
+    error = _error(_changed_2(old, f'"{credential}"'))
+
+    assert "never holds a real credential" in error.detail
+    assert credential not in str(error)
+    assert error.where.startswith("extension_failures[1].")
+
+
+@pytest.mark.parametrize("value", ["[]", '"tenant"', "3"])
+def test_the_list_must_hold_at_least_one_entry(value: str) -> None:
+    error = _error(VALID_2.replace("[target]", f"extension_failures = {value}\n\n[target]"))
+
+    assert error.where.startswith("extension_failures")

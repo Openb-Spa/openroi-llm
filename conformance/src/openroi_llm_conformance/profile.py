@@ -1,8 +1,14 @@
-"""Target profile, version 1.
+"""Target profile, versions 1 and 2.
 
 A profile is a TOML file that declares how to reach the gateway under test and
 what it claims: its tenants and their credentials, its model mapping, its
 retry policy, its time budgets and its optional features.
+
+Version 2 is version 1 plus an optional list, ``extension_failures``: tenants
+whose calls the operator has configured to fail in one step that runs before
+the provider is called. They are apart from ``tenants``, so the preflight and
+the cases that do not judge them never use them. A version 1 profile loads as
+before, and refuses the list.
 
 The loader is strict. An unknown key is an error, and so is a credential that
 is not one of the suite's synthetic ``sk-conf-`` keys: a profile can therefore
@@ -20,7 +26,15 @@ from urllib.parse import urlsplit
 
 from openroi_llm_conformance.recordings.check import is_synthetic_key
 
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
+"""The newest version this loader reads."""
+PROFILE_VERSIONS = (1, 2)
+"""Every version this loader reads."""
+
+type FailureMode = Literal["closed", "open"]
+
+FAILURE_MODES: tuple[str, ...] = ("closed", "open")
+DEFAULT_CLOSED_STATUS = 503
 
 # In version 1 the record source and the log source are files, and nothing else.
 type SourceKind = Literal["file"]
@@ -50,6 +64,27 @@ class Tenant:
     name: str
     client_credential: str
     upstream_credentials: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionFailure:
+    """A tenant whose calls fail in one step that runs before the provider is called.
+
+    ``mode`` is what the operator declares for that step. ``closed``: the call is
+    answered with ``status`` and the provider is not called. ``open``: the call
+    goes on as if the step had not run, and ``status`` is None.
+    """
+
+    name: str
+    client_credential: str
+    upstream_credentials: tuple[str, ...]
+    mode: FailureMode
+    status: int | None
+
+    @property
+    def tenant(self) -> Tenant:
+        """The same identity as a ``Tenant``, for the calls a case makes with it."""
+        return Tenant(self.name, self.client_credential, self.upstream_credentials)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +180,8 @@ class Profile:
     usage_normalization: str = "passthrough"
     error_statuses: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({}))
     """Provider status -> the status the target declares it answers with. Others pass through."""
+    extension_failures: tuple[ExtensionFailure, ...] = ()
+    """Version 2: the tenants whose calls fail in a step. Empty in version 1."""
 
     def declared_status(self, provider_status: int) -> int:
         """The status the target declares for a provider error of ``provider_status``."""
@@ -260,34 +297,81 @@ def _error_statuses(root: _Table) -> Mapping[int, int]:
     return MappingProxyType(mapping)
 
 
-def _tenants(root: _Table) -> tuple[Tenant, ...]:
-    raw = root.value["tenants"]
-    if not isinstance(raw, list) or not raw:
-        raise root.error("tenants", "must be a list of at least one tenant")
-    tenants: list[Tenant] = []
-    seen_names: set[str] = set()
-    seen_credentials: set[str] = set()
-    for index, item in enumerate(raw):
-        table = _Table(root.source, f"tenants[{index}]", item)
-        table.only(("name", "client_credential", "upstream_credentials"))
+class _Identities:
+    """The names and the credentials a profile has used so far: none may repeat."""
+
+    def __init__(self) -> None:
+        self._names: set[str] = set()
+        self._credentials: set[str] = set()
+
+    def read(self, table: _Table) -> Tenant:
+        """Read ``name``, ``client_credential`` and ``upstream_credentials`` of one entry."""
         name = table.text("name")
-        if name in seen_names:
+        if name in self._names:
             raise table.error("name", "tenant names must be different")
-        seen_names.add(name)
+        self._names.add(name)
         upstream_raw = table.value["upstream_credentials"]
         if not isinstance(upstream_raw, list) or not upstream_raw:
             raise table.error("upstream_credentials", "must be a list of at least one key")
         credentials = [table.credential("client_credential")]
         credentials.extend(table.credential("upstream_credentials", item) for item in upstream_raw)
         for credential in credentials:
-            if credential in seen_credentials:
+            if credential in self._credentials:
                 raise table.error(
                     "upstream_credentials",
                     "every credential of a profile must be different from all the others",
                 )
-            seen_credentials.add(credential)
-        tenants.append(Tenant(name, credentials[0], tuple(credentials[1:])))
+            self._credentials.add(credential)
+        return Tenant(name, credentials[0], tuple(credentials[1:]))
+
+
+def _tenants(root: _Table, identities: _Identities) -> tuple[Tenant, ...]:
+    raw = root.value["tenants"]
+    if not isinstance(raw, list) or not raw:
+        raise root.error("tenants", "must be a list of at least one tenant")
+    tenants: list[Tenant] = []
+    for index, item in enumerate(raw):
+        table = _Table(root.source, f"tenants[{index}]", item)
+        table.only(("name", "client_credential", "upstream_credentials"))
+        tenants.append(identities.read(table))
     return tuple(tenants)
+
+
+def _extension_failures(root: _Table, identities: _Identities) -> tuple[ExtensionFailure, ...]:
+    """The ``extension_failures`` list of version 2. Absent means none."""
+    if "extension_failures" not in root.value:
+        return ()
+    raw = root.value["extension_failures"]
+    if not isinstance(raw, list) or not raw:
+        raise root.error("extension_failures", "must be a list of at least one entry")
+    failures: list[ExtensionFailure] = []
+    for index, item in enumerate(raw):
+        table = _Table(root.source, f"extension_failures[{index}]", item)
+        table.only(
+            ("name", "client_credential", "upstream_credentials", "mode"), optional=("status",)
+        )
+        tenant = identities.read(table)
+        mode = table.value["mode"]
+        if mode not in FAILURE_MODES:
+            raise table.error("mode", 'must be "closed" or "open"')
+        status: int | None = None
+        if mode == "open":
+            if "status" in table.value:
+                raise table.error("status", 'is allowed with mode "closed" only')
+        elif "status" in table.value:
+            status = table.integer("status", least=400, most=599)
+        else:
+            status = DEFAULT_CLOSED_STATUS
+        failures.append(
+            ExtensionFailure(
+                name=tenant.name,
+                client_credential=tenant.client_credential,
+                upstream_credentials=tenant.upstream_credentials,
+                mode=cast(FailureMode, mode),
+                status=status,
+            )
+        )
+    return tuple(failures)
 
 
 def _models(root: _Table) -> tuple[ModelMapping, ...]:
@@ -332,11 +416,14 @@ def parse_profile(text: str, *, source: str) -> Profile:
             "time_budgets",
             "features",
         ),
-        optional=("record_source", "log_source", "usage", "errors"),
+        optional=("record_source", "log_source", "usage", "errors", "extension_failures"),
     )
     version = data["profile_version"]
-    if isinstance(version, bool) or version != PROFILE_VERSION:
-        raise root.error("profile_version", f"this loader reads profile version {PROFILE_VERSION}")
+    if isinstance(version, bool) or version not in PROFILE_VERSIONS:
+        raise root.error("profile_version", "this loader reads profile versions 1 and 2")
+    if version == 1 and "extension_failures" in data:
+        # Version 1 has no such list: it is refused as any other unknown key is.
+        raise root.error("extension_failures", "unknown key")
 
     target = root.table("target")
     target.only(("base_url",))
@@ -397,15 +484,19 @@ def parse_profile(text: str, *, source: str) -> Profile:
             window_seconds=limit.number("window_seconds"),
         )
 
+    identities = _Identities()
+    tenants = _tenants(root, identities)
+    extension_failures = _extension_failures(root, identities)
+
     return Profile(
-        version=PROFILE_VERSION,
+        version=version,
         name=root.text("name"),
         target_base_url=_http_url(target, "base_url"),
         provider_host=fake_provider.text("host"),
         provider_port=provider_port,
         attacker_port=attacker_port,
         corpus_provider=corpus.text("provider"),
-        tenants=_tenants(root),
+        tenants=tenants,
         models=_models(root),
         retry=RetryPolicy(
             max_attempts=retry.integer("max_attempts", least=1, most=100),
@@ -426,6 +517,7 @@ def parse_profile(text: str, *, source: str) -> Profile:
         log_source=log_source,
         usage_normalization=usage_normalization,
         error_statuses=_error_statuses(root),
+        extension_failures=extension_failures,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
 
