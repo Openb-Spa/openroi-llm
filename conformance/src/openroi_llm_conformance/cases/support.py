@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal, NoReturn, cast
 
 import httpx
@@ -38,8 +39,24 @@ from openroi_llm_conformance.recorder.cases import CASES, build_body
 from openroi_llm_conformance.recordings.format import Recording
 from openroi_llm_conformance.target_logs import LogSource
 
-# Version 2 is version 1 plus ERR-6.
-CATALOG_VERSION = 2
+# Version 3 splits ISO-3 into ISO-3, ISO-7 and ISO-8, runs them last, and
+# tells USG-8's two L1 failures apart.
+CATALOG_VERSION = 3
+
+# The cases that send a credential or a destination in a request body: run
+# after every other case so that what a broken target keeps cannot fail an
+# earlier case. Each injects its own synthetic key.
+BODY_INJECTION_CASES: tuple[str, ...] = ("ISO-3", "ISO-7", "ISO-8")
+INJECTED_KEYS: Mapping[str, str] = MappingProxyType(
+    {
+        "ISO-3": "sk-conf-injected-iso-3",
+        "ISO-7": "sk-conf-injected-iso-7",
+        "ISO-8": "sk-conf-injected-iso-8",
+    }
+)
+INJECTED_KEY_OWNERS: Mapping[str, str] = MappingProxyType(
+    {key: case_id for case_id, key in INJECTED_KEYS.items()}
+)
 
 # The header that carries the suite's id for a call. A target's records give
 # it back as ``client_request_id``, and that is how a call finds its record.
@@ -209,6 +226,18 @@ class Context:
     def extension_failures(self) -> tuple[ExtensionFailure, ...]:
         """The tenants whose calls fail in a step, as the profile declares. Not in ``tenants``."""
         return self.shared.profile.extension_failures
+
+    def owned_credentials(self) -> set[str]:
+        """Every credential the profile declares."""
+        owned = {
+            credential
+            for tenant in self.tenants
+            for credential in (tenant.client_credential, *tenant.upstream_credentials)
+        }
+        for entry in self.extension_failures:
+            owned.add(entry.client_credential)
+            owned.update(entry.upstream_credentials)
+        return owned
 
     # Models and recordings.
 

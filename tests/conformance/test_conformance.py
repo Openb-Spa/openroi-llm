@@ -200,6 +200,11 @@ def test_the_engine_passes_the_conformance_suite(tmp_path: Path, run: Run) -> No
     assert {result for case, result in results.items() if case not in run.not_applicable} == {
         "pass"
     }, summary
+    assert report["report_version"] == 2
+    assert report["catalog_version"] == 3
+    assert report["sharing_tested"] is False
+    assert report["carry_over"] == []
+    assert report["summary"]["pass"] == (23 if run.with_steps else 21)
     assert report["summary"]["fail"] == report["summary"]["not_verifiable"] == 0
     # ERR-6 has two levels: both pass with steps, and neither applies without them.
     err_6 = [case["result"] for case in report["cases"] if case["id"] == "ERR-6"]

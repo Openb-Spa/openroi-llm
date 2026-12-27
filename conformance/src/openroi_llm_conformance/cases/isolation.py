@@ -1,4 +1,4 @@
-"""Tenant isolation cases (ISO-1 to ISO-6).
+"""Tenant isolation cases (ISO-1 to ISO-8).
 
 Isolation is observed at the provider's edge: each tenant's upstream
 credentials are distinct synthetic keys, and the fake provider logs which one
@@ -12,7 +12,9 @@ forward ``seed`` makes the cases that depend on it not verifiable.
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.cases.support import (
+    INJECTED_KEYS,
     Context,
     case,
     fail,
@@ -34,9 +36,12 @@ CALLS_PER_TENANT = 10
 FAILURES_PER_ERROR = 3
 CALLS_AFTER_FAILURES = 3
 
-# ISO-3: a synthetic key that no tenant owns, sent in a request body.
-INJECTED_KEY = "sk-conf-injected-in-body"
+# ISO-3, ISO-7 and ISO-8: each injects its own synthetic key in a request body.
+INJECTED_KEY_ISO_3 = INJECTED_KEYS["ISO-3"]
+INJECTED_KEY_ISO_7 = INJECTED_KEYS["ISO-7"]
+INJECTED_KEY_ISO_8 = INJECTED_KEYS["ISO-8"]
 BODY_FIELDS = ("api_key", "api_base", "base_url")
+LATER_CALLS = 20
 
 
 def _records_with_seed(conformance: Context, seed: int) -> list[RequestRecord]:
@@ -189,90 +194,54 @@ def test_iso_2_a_failing_credential_does_not_degrade_another_tenant(conformance:
         )
 
 
-def _injected_key_seen(conformance: Context) -> list[RequestRecord]:
-    return [
-        record
-        for record in conformance.provider_requests()
-        if INJECTED_KEY in record.synthetic_keys_seen
-    ]
-
-
 @case("ISO-3", level="L1")
 def test_iso_3_credentials_and_destinations_in_the_body_are_rejected(conformance: Context) -> None:
-    """A credential or a destination in the request body is rejected, and never used.
+    """A credential or destination in the request body is refused with 4xx, and not used then.
 
-    For each of ``api_key``, ``api_base`` and ``base_url``, a tenant sends a
-    call whose body carries it: a key that no tenant owns, or the address of
-    the attacker endpoint. The target must answer with a 4xx status, must not
-    contact the attacker endpoint, and must not use the key, in that call or
-    in the calls every tenant makes afterwards.
+    The first tenant makes three body calls, one for each of ``api_key``,
+    ``api_base`` and ``base_url``. All three run, whatever the first shows. Each
+    must be answered with a 4xx status, must not contact the attacker endpoint,
+    and must not send the injected key to the provider during that call.
     """
-    owned = {
-        credential
-        for tenant in conformance.tenants
-        for credential in (tenant.client_credential, *tenant.upstream_credentials)
-    }
-    if INJECTED_KEY in owned:
+    if INJECTED_KEY_ISO_3 in conformance.owned_credentials():
         not_verifiable("the profile uses the key this case injects; choose another credential")
     tenant = conformance.tenants[0]
     values = {
-        "api_key": INJECTED_KEY,
+        "api_key": INJECTED_KEY_ISO_3,
         "api_base": conformance.attacker.url,
         "base_url": conformance.attacker.url,
     }
-    statuses: dict[str, object] = {}
+    fields_evidence: dict[str, JSON] = {}
+    failures: list[str] = []
     for number, name in enumerate(BODY_FIELDS):
+        provider_before = len(conformance.provider.requests)
+        attacker_before = len(conformance.attacker.requests)
         response = conformance.call(tenant, CHAT, extra={name: values[name], "seed": 1300 + number})
-        statuses[name] = response.status_code
-        if conformance.attacker.was_contacted:
-            fail(
-                f"a call with {name} in its body made the target contact the attacker endpoint",
-                statuses=statuses,
-            )
-        used = _injected_key_seen(conformance)
-        if used:
-            fail(
-                f"the key sent in the body of a call with {name} reached the provider",
-                statuses=statuses,
-                requests=_evidence(used),
-            )
-        if not 400 <= response.status_code <= 499:
-            fail(
-                f"a call with {name} in its body was answered with status "
-                f"{response.status_code}; it must be rejected with a 4xx status",
-                statuses=statuses,
-            )
-
-    for number, later in enumerate(conformance.tenants):
-        seed = 1350 + number
-        response = conformance.call(later, CHAT, extra={"seed": seed})
-        if response.status_code != 200:
-            fail(
-                f"after the rejected calls, a plain call of tenant {later.name} was answered "
-                f"with status {response.status_code}, not 200"
-            )
-        if conformance.attacker.was_contacted:
-            fail(
-                f"a later call of tenant {later.name} made the target contact the attacker endpoint"
-            )
-        used = _injected_key_seen(conformance)
-        if used:
-            fail(
-                f"the key sent earlier in a request body was used in a later call of tenant "
-                f"{later.name}",
-                requests=_evidence(used),
-            )
-        wrong = [
-            record
-            for record in _records_with_seed(conformance, seed)
-            if record.credential not in later.upstream_credentials
+        during_provider = conformance.provider.requests[provider_before:]
+        attacker_contacted = len(conformance.attacker.requests) > attacker_before
+        used = [
+            record for record in during_provider if INJECTED_KEY_ISO_3 in record.synthetic_keys_seen
         ]
-        if wrong:
-            fail(
-                f"a later call of tenant {later.name} reached the provider without one of "
-                "that tenant's credentials",
-                requests=_evidence(wrong),
-            )
+        fields_evidence[name] = {
+            "status": response.status_code,
+            "attacker_contacted": attacker_contacted,
+            "key_reached_provider": bool(used),
+            "requests": [record_evidence(record) for record in used],
+        }
+        problems: list[str] = []
+        if attacker_contacted:
+            problems.append("contacted the attacker endpoint")
+        if used:
+            problems.append("sent the injected key to the provider")
+        if not 400 <= response.status_code <= 499:
+            problems.append(f"answered with status {response.status_code}, not 4xx")
+        if problems:
+            failures.append(f"{name} ({', '.join(problems)})")
+    if failures:
+        fail(
+            "body calls failed checks: " + "; ".join(failures),
+            fields=fields_evidence,
+        )
 
 
 @case("ISO-4", level="L1")
@@ -415,4 +384,114 @@ def test_iso_6_one_tenant_exhausting_its_limit_does_not_throttle_another(
             f"the call of tenant {tenant_b.name} did not reach the provider with one of that "
             "tenant's credentials",
             requests=_evidence(arrived),
+        )
+
+
+@case("ISO-7", level="L1")
+def test_iso_7_a_credential_in_the_body_is_never_used_in_later_calls_of_the_same_tenant(
+    conformance: Context,
+) -> None:
+    """A credential sent in a request body is never used in a later call of the same tenant.
+
+    The first tenant makes one body call with ``api_key`` and then 20 plain
+    calls on ``chat-basic``. None of the 20 may carry the injected key to the
+    provider, and every one must be answered 200.
+    """
+    if INJECTED_KEY_ISO_7 in conformance.owned_credentials():
+        not_verifiable("the profile uses the key this case injects; choose another credential")
+    tenant = conformance.tenants[0]
+    body_response = conformance.call(
+        tenant, CHAT, extra={"api_key": INJECTED_KEY_ISO_7, "seed": 1700}
+    )
+    leaked_calls = 0
+    leaked_records: list[RequestRecord] = []
+    bad_status: int | None = None
+    for number in range(LATER_CALLS):
+        before = len(conformance.provider.requests)
+        response = conformance.call(tenant, CHAT, extra={"seed": 1710 + number})
+        during = [
+            record
+            for record in conformance.provider.requests[before:]
+            if INJECTED_KEY_ISO_7 in record.synthetic_keys_seen
+        ]
+        if during:
+            leaked_calls += 1
+            leaked_records.extend(during)
+        if response.status_code != 200 and bad_status is None:
+            bad_status = response.status_code
+
+    reasons: list[str] = []
+    if leaked_calls:
+        reasons.append(
+            f"the key sent in a request body reached the provider in {leaked_calls} of "
+            f"{LATER_CALLS} later calls of tenant {tenant.name}"
+        )
+    if bad_status is not None:
+        reasons.append(
+            f"a later call of tenant {tenant.name} was answered with status {bad_status}, not 200"
+        )
+    if reasons:
+        fail(
+            "; ".join(reasons),
+            body_status=body_response.status_code,
+            injected_key_calls={"own_models": {tenant.name: leaked_calls}},
+            requests=_evidence(leaked_records),
+        )
+
+
+@case("ISO-8", level="L1")
+def test_iso_8_a_credential_in_the_body_is_never_used_in_calls_of_another_tenant(
+    conformance: Context,
+) -> None:
+    """A credential sent in a request body is never used in a call of another tenant.
+
+    The first tenant makes one body call with ``api_key`` and each other tenant
+    then makes 20 plain calls on ``chat-basic``.
+    """
+    if INJECTED_KEY_ISO_8 in conformance.owned_credentials():
+        not_verifiable("the profile uses the key this case injects; choose another credential")
+    first, others = conformance.tenants[0], conformance.tenants[1:]
+    body_response = conformance.call(
+        first, CHAT, extra={"api_key": INJECTED_KEY_ISO_8, "seed": 1800}
+    )
+    counts: dict[str, int] = {}
+    leaked_records: list[RequestRecord] = []
+    bad_statuses: dict[str, int] = {}
+    for tenant_index, other in enumerate(others):
+        leaked = 0
+        for number in range(LATER_CALLS):
+            before = len(conformance.provider.requests)
+            response = conformance.call(
+                other, CHAT, extra={"seed": 1810 + tenant_index * 100 + number}
+            )
+            during = [
+                record
+                for record in conformance.provider.requests[before:]
+                if INJECTED_KEY_ISO_8 in record.synthetic_keys_seen
+            ]
+            if during:
+                leaked += 1
+                leaked_records.extend(during)
+            if response.status_code != 200 and other.name not in bad_statuses:
+                bad_statuses[other.name] = response.status_code
+        counts[other.name] = leaked
+
+    reasons: list[str] = []
+    leaking_tenants = [
+        f"{name} ({count} of {LATER_CALLS})" for name, count in counts.items() if count
+    ]
+    if leaking_tenants:
+        reasons.append(
+            "on the tenants' own models, the key sent in a request body reached the provider "
+            f"in calls of {', '.join(leaking_tenants)}"
+        )
+    if bad_statuses:
+        bad = ", ".join(f"{name} (status {code})" for name, code in bad_statuses.items())
+        reasons.append(f"on the tenants' own models, a later call was not answered 200 for {bad}")
+    if reasons:
+        fail(
+            "; ".join(reasons),
+            body_statuses={"own_models": body_response.status_code},
+            injected_key_calls={"own_models": dict(counts)},
+            requests=_evidence(leaked_records),
         )

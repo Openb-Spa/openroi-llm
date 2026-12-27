@@ -229,9 +229,9 @@ The reader is strict: a line that does not follow the schema makes the run a set
 
 **Finding a call's record.** The suite sends an `x-request-id` header with every call and looks for the record whose `client_request_id` equals it, waiting up to `record_seconds`. Carry that header into your records if you can. When a target's records carry no request id at all, the suite falls back to order: the n-th record of that tenant and model since the case started, for the n-th call. That fallback cannot tell apart calls made at the same time, nor a late record of an earlier case with the same tenant and model.
 
-## The case catalog, version 2
+## The case catalog, version 3
 
-Version 2 is version 1 plus ERR-6.
+Version 3 splits ISO-3 into ISO-3, ISO-7 and ISO-8, runs those three after every other case so that a key or destination kept by a broken target cannot fail an earlier case (while the report keeps the catalog's order), and tells USG-8's two L1 failures apart (see [spec 004](../docs/specs/004-suite-verdicts/spec.md)).
 
 **Tenant isolation (ISO).** All L1. With a single tenant they are `not_applicable`, and the report says in so many words that isolation was not tested.
 
@@ -239,10 +239,12 @@ Version 2 is version 1 plus ERR-6.
 |---|---|
 | ISO-1 | Under concurrent traffic from several tenants on one model, each request reaches the provider only with its own tenant's credential |
 | ISO-2 | A tenant's credential that keeps failing (401, then 429) does not degrade another tenant on the same model |
-| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url`) is rejected and never used, for that call or any later one |
+| ISO-3 | A credential or destination in the request body (`api_key`, `api_base`, `base_url`) is refused with a 4xx status, and is not used during that call |
 | ISO-4 | The client's gateway credential never reaches the provider |
 | ISO-5 | With a declared response cache, one tenant is never served another tenant's cached answer |
 | ISO-6 | With declared rate limits, one tenant exhausting its limit does not throttle another |
+| ISO-7 | A credential sent in a request body (`api_key`) is never used in 20 later calls of the same tenant |
+| ISO-8 | A credential sent in a request body (`api_key`) is never used in 20 later calls of each other tenant |
 
 **Usage counting (USG).**
 
@@ -270,11 +272,11 @@ Version 2 is version 1 plus ERR-6.
 
 A case with two levels appears twice in the report, once per level. How each case is judged, in detail, is in the [spec](../docs/specs/001-conformance-suite/spec.md#case-catalog-version-1), and for ERR-6 in the [extension-point spec](../docs/specs/003-extension-points/spec.md#conformance-suite-err-6).
 
-## The report, version 1
+## The report, version 2
 
 JSON, plus a summary on standard output.
 
-- **Top level:** `report_version`, `catalog_version`, `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; never a credential), `started_at`, `finished_at`, `result` (`pass`, `fail` or `setup_error`), `setup_error`, `preflight`, `isolation_tested`, `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes` and `cases`.
+- **Top level:** `report_version` (`2`), `catalog_version` (`3`), `suite_version`, `profile` (its `name`, the `sha256` of the file and the number of `tenants`; never a credential), `started_at`, `finished_at`, `result` (`pass`, `fail` or `setup_error`), `setup_error`, `preflight`, `isolation_tested`, `sharing_tested` (`true` when ISO-8 ran on a shared model; when `false` with two or more tenants, a note states that tenants sharing an upstream credential were not tested), `carry_over` (empty in a clean run; one `{ "during", "key", "requests" }` entry per earlier stage during which an injected key from an earlier run reached the provider, with a note and summary line asking to restart the target), `attacker_contacted`, `attacker_evidence`, `summary` (a count per result), `notes` and `cases`.
 - **Each case:** `id`, `level`, `result`, `reason` and `evidence`.
 - A passing case carries no evidence at all. The evidence of a failing case is the statuses the client saw and the fake provider's log records, which hold no prompt text. A reason never quotes a prompt or a response.
 

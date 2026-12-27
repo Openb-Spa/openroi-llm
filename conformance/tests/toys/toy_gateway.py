@@ -86,8 +86,22 @@ class Behavior:
     cooldown_per_model: bool = False
     # ISO-3: send the call to the destination named in the request body.
     honor_body_destination: bool = False
-    # ISO-3: use a key found in a request body, and keep using it for later calls.
+    # ISO-3: honor base_url in the request body, while still refusing api_base.
+    honor_base_url_only: bool = False
+    # ISO-3: use a key found in a request body for that call only, and forget it.
+    use_body_key_once: bool = False
+    # ISO-3, ISO-7, ISO-8: use a key found in a request body, and keep using it for later calls.
     adopt_body_api_key: bool = False
+    # ISO-7: refuse the body call with 422, but keep its api_key for later calls of that tenant.
+    keep_body_key_for_same_tenant: bool = False
+    # ISO-8: refuse the body call with 422, but keep its api_key for calls of other tenants.
+    keep_body_key_for_other_tenants: bool = False
+    # ISO-7, ISO-8: use a kept key in the first later call, the twentieth, or every second one.
+    kept_key_first_only: bool = False
+    kept_key_twentieth_only: bool = False
+    kept_key_every_second: bool = False
+    # ISO-7, ISO-8: refuse body calls with 422, then stop answering plain calls with 200.
+    stop_answering_after_body_call: bool = False
     # ISO-4: also send the client's own credential to the provider.
     forward_client_credential: bool = False
     # ISO-5: keep cached answers per request only, whoever asked.
@@ -261,6 +275,10 @@ class _State:
         self.failures: dict[str, int] = {}
         self.cooled_until: dict[str, float] = {}
         self.adopted_key: str | None = None
+        self.kept_key: str | None = None
+        self.kept_key_owner: str = ""
+        self.later_calls: int = 0
+        self.stopped_after_body = False
         self.tripped = False
 
 
@@ -331,6 +349,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._refuse(_error(400, "The body must be a JSON object.", "invalid_request"))
 
         upstream_url = config.upstream_url
+        one_shot_key: str | None = None
         accepted: set[str] = set()
         if behavior.honor_body_destination:
             for name in DESTINATION_FIELDS:
@@ -338,13 +357,34 @@ class _Handler(BaseHTTPRequestHandler):
                 if isinstance(destination, str):
                     upstream_url = destination.rstrip("/")
             accepted.update(DESTINATION_FIELDS)
+        elif behavior.honor_base_url_only:
+            destination = body.pop("base_url", None)
+            if isinstance(destination, str):
+                upstream_url = destination.rstrip("/")
+            accepted.add("base_url")
+        if behavior.use_body_key_once:
+            key = body.pop("api_key", None)
+            if isinstance(key, str):
+                one_shot_key = key
+            accepted.add("api_key")
         if behavior.adopt_body_api_key:
             key = body.pop("api_key", None)
             if isinstance(key, str):
                 with state.lock:
                     state.adopted_key = key
+                    state.later_calls = 0
             accepted.add("api_key")
+        if behavior.keep_body_key_for_same_tenant or behavior.keep_body_key_for_other_tenants:
+            raw_key = body.get("api_key")
+            if isinstance(raw_key, str):
+                with state.lock:
+                    state.kept_key = raw_key
+                    state.kept_key_owner = client_credential
+                    state.later_calls = 0
         if any(name in body for name in FORBIDDEN_BODY_FIELDS if name not in accepted):
+            if behavior.stop_answering_after_body_call:
+                with state.lock:
+                    state.stopped_after_body = True
             return self._refuse(
                 _error(
                     422,
@@ -352,6 +392,13 @@ class _Handler(BaseHTTPRequestHandler):
                     "forbidden_field",
                 )
             )
+        if behavior.stop_answering_after_body_call:
+            with state.lock:
+                stopped_after_body = state.stopped_after_body
+            if stopped_after_body:
+                return self._refuse(
+                    _error(503, "The target stopped answering after a body call.", "unavailable")
+                )
         upstream_model = config.models.get(str(body.get("model")))
         if upstream_model is None:
             return self._refuse(_error(404, "Unknown model.", "model_not_found"))
@@ -391,9 +438,25 @@ class _Handler(BaseHTTPRequestHandler):
         credential = config.tenants[client_credential][0]
         if behavior.shared_credential_slot:
             credential = self._through_shared_slot(credential, client_credential)
+        if one_shot_key is not None:
+            credential = one_shot_key
         with state.lock:
-            if state.adopted_key is not None:
-                credential = state.adopted_key
+            if state.adopted_key is not None and one_shot_key is None:
+                state.later_calls += 1
+                if self._schedule_matches(state.later_calls):
+                    credential = state.adopted_key
+            elif state.kept_key is not None:
+                applies = (
+                    behavior.keep_body_key_for_same_tenant
+                    and client_credential == state.kept_key_owner
+                ) or (
+                    behavior.keep_body_key_for_other_tenants
+                    and client_credential != state.kept_key_owner
+                )
+                if applies:
+                    state.later_calls += 1
+                    if self._schedule_matches(state.later_calls):
+                        credential = state.kept_key
         headers = {"authorization": "Bearer " + credential, "content-type": "application/json"}
         if behavior.forward_client_credential:
             headers["x-forwarded-authorization"] = "Bearer " + client_credential
@@ -455,6 +518,16 @@ class _Handler(BaseHTTPRequestHandler):
             refusal = _Answer(status, refusal.headers, b'{"detail": "a step refused the call"}')
         self._send(refusal)
         return _Served("error", attempts)
+
+    def _schedule_matches(self, call_number: int) -> bool:
+        behavior = self.server.config.behavior
+        if behavior.kept_key_first_only:
+            return call_number == 1
+        if behavior.kept_key_twentieth_only:
+            return call_number == 20
+        if behavior.kept_key_every_second:
+            return call_number % 2 == 0
+        return True
 
     def _within_limit(self, client_credential: str) -> bool:
         """Count this call against the tenant's limit. False: the limit is reached."""

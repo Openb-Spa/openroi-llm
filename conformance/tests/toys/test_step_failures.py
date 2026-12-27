@@ -79,7 +79,7 @@ def test_the_correct_toy_passes_err_6_at_both_levels(tmp_path: Path) -> None:
     assert list(results) == [L1, L2]
     assert {key: entry.result for key, entry in results.items()} == {L1: "pass", L2: "pass"}
     assert report.exit_code == 0
-    assert report.catalog_version == 2
+    assert report.catalog_version == 3
 
 
 @pytest.mark.parametrize("tenant", BOTH)

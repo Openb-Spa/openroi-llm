@@ -1,6 +1,6 @@
 # 004 — Conformance suite: verdicts that tell causes apart
 
-**Status:** Approved by the General Manager on 2026-12-26 (including the Configuration version 1 widening for shared upstream credentials). Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It is executed after spec 003 closes, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** In progress since 2026-12-26, following `implementation-plan.md`. Approved by the General Manager on 2026-12-26 (including the Configuration version 1 widening for shared upstream credentials). Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It is executed after spec 003 closes, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
 **Packages:** `openroi-llm-conformance`, the suite, and `openroi-llm`, the engine, to let tenants share an upstream credential in the configuration and for the configurations and profiles of its conformance run.
 

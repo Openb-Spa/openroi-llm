@@ -17,7 +17,13 @@ from openroi_llm_conformance.cases import case_module_paths
 from openroi_llm_conformance.cli import main
 from openroi_llm_conformance.fake_provider import FakeProvider
 from openroi_llm_conformance.prompts import load_catalog
-from openroi_llm_conformance.report import ATTACKER_CONTACTED, ISOLATION_NOT_TESTED, Report
+from openroi_llm_conformance.report import (
+    ATTACKER_CONTACTED,
+    CARRY_OVER_NOTE,
+    ISOLATION_NOT_TESTED,
+    SHARING_NOT_TESTED,
+    Report,
+)
 from openroi_llm_conformance.runner import SINGLE_TENANT_REASON, run_suite
 
 SAMPLE_CASES = [Path(sample_cases.__file__)]
@@ -104,7 +110,7 @@ def test_a_correct_gateway_passes(tmp_path: Path) -> None:
     assert _stopped(run.attacker)
 
 
-def test_the_report_of_a_run_follows_version_1(tmp_path: Path) -> None:
+def test_the_report_of_a_run_follows_version_2(tmp_path: Path) -> None:
     with toy_setup.toy() as gateway:
         run = _run(tmp_path, gateway)
 
@@ -120,14 +126,16 @@ def test_the_report_of_a_run_follows_version_1(tmp_path: Path) -> None:
         "setup_error",
         "preflight",
         "isolation_tested",
+        "sharing_tested",
+        "carry_over",
         "attacker_contacted",
         "attacker_evidence",
         "summary",
         "notes",
         "cases",
     }
-    assert document["report_version"] == 1
-    assert document["catalog_version"] == 2
+    assert document["report_version"] == 2
+    assert document["catalog_version"] == 3
     assert document["suite_version"] == __version__
     assert document["profile"] == {
         "name": "toy-gateway-test",
@@ -138,13 +146,15 @@ def test_the_report_of_a_run_follows_version_1(tmp_path: Path) -> None:
     assert document["result"] == "pass"
     assert document["setup_error"] is None
     assert document["preflight"] == {"result": "pass", "reason": "", "evidence": {}}
+    assert document["sharing_tested"] is False
+    assert document["carry_over"] == []
     assert document["summary"] == {
         "pass": 1,
         "fail": 0,
         "not_applicable": 0,
         "not_verifiable": 0,
     }
-    assert document["notes"] == []
+    assert document["notes"] == [SHARING_NOT_TESTED]
     assert document["cases"] == [
         {"id": "ISO-4", "level": "L1", "result": "pass", "reason": "", "evidence": {}}
     ]
@@ -498,19 +508,96 @@ def test_the_command_line_runs_against_fixed_ports(tmp_path: Path) -> None:
 
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert (
-        "Result: PASS (15 passed, 0 failed, 4 not applicable, 4 not verifiable)" in completed.stdout
+        "Result: PASS (17 passed, 0 failed, 4 not applicable, 4 not verifiable)" in completed.stdout
     )
     document = json.loads(report_path.read_text(encoding="utf-8"))
     assert document["result"] == "pass"
-    assert [entry["id"] for entry in document["cases"]][:6] == [
+    assert [entry["id"] for entry in document["cases"]][:8] == [
         "ISO-1",
         "ISO-2",
         "ISO-3",
         "ISO-4",
         "ISO-5",
         "ISO-6",
+        "ISO-7",
+        "ISO-8",
     ]
-    assert len(document["cases"]) == 23
+    assert len(document["cases"]) == 25
+
+
+def test_a_second_run_on_a_target_that_kept_a_body_key_reports_carry_over(tmp_path: Path) -> None:
+    """When a target is not restarted between runs, carry_over and preflight report it."""
+    with toy_setup.toy(behavior=Behavior(keep_body_key_for_other_tenants=True)) as gateway:
+        first_dir = tmp_path / "first"
+        first_dir.mkdir()
+        out1 = io.StringIO()
+        first = run_suite(
+            toy_setup.write_profile(first_dir, toy_setup.profile_text(gateway.url)),
+            toy_setup.CORPUS,
+            only_cases=["ISO-4", "ISO-8"],
+            out=out1,
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+        assert first.carry_over == []
+        assert [e.id for e in first.cases] == ["ISO-4", "ISO-8"]
+        assert (first.cases[0].result, first.cases[1].result) == ("pass", "fail")
+
+        # Second run on the un-restarted target: tenant-b's preflight call carries ISO-8's key!
+        second_dir = tmp_path / "second"
+        second_dir.mkdir()
+        out2 = io.StringIO()
+        second = run_suite(
+            toy_setup.write_profile(second_dir, toy_setup.profile_text(gateway.url)),
+            toy_setup.CORPUS,
+            only_cases=["ISO-4"],
+            out=out2,
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+        assert second.setup_error is not None
+        assert second.setup_error.stage == "preflight"
+        assert "injected key (ISO-8)" in second.setup_error.reason
+        assert "restart the target" in second.setup_error.reason
+        assert second.to_json()["carry_over"] == [
+            {"during": "preflight", "key": "ISO-8", "requests": 1}
+        ]
+        second_notes = second.to_json()["notes"]
+        assert isinstance(second_notes, list)
+        assert CARRY_OVER_NOTE in second_notes
+
+    # When a kept key surfaces only on a later call after preflight, carry_over names the case.
+    with toy_setup.toy(
+        behavior=Behavior(keep_body_key_for_same_tenant=True, kept_key_every_second=True)
+    ) as gateway:
+        dir1, dir2 = tmp_path / "r1", tmp_path / "r2"
+        dir1.mkdir()
+        dir2.mkdir()
+        run_suite(
+            toy_setup.write_profile(dir1, toy_setup.profile_text(gateway.url)),
+            toy_setup.CORPUS,
+            only_cases=["ISO-7"],
+            out=io.StringIO(),
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+        # After 20 later calls in r1 (even), preflight's call of tenant-a is #21 (odd: clean),
+        # and ISO-4's call of tenant-a is #22 (even: carries ISO-7's key).
+        out_r2 = io.StringIO()
+        r2 = run_suite(
+            toy_setup.write_profile(dir2, toy_setup.profile_text(gateway.url)),
+            toy_setup.CORPUS,
+            only_cases=["ISO-4"],
+            out=out_r2,
+            allow_ephemeral_ports=True,
+            on_started=lambda provider, attacker: gateway.set_upstream(provider.url),
+        )
+        assert r2.setup_error is None
+        assert r2.to_json()["carry_over"] == [{"during": "ISO-4", "key": "ISO-7", "requests": 1}]
+        r2_notes = r2.to_json()["notes"]
+        assert isinstance(r2_notes, list)
+        assert CARRY_OVER_NOTE in r2_notes
+        assert CARRY_OVER_NOTE in out_r2.getvalue()
 
 
 def test_the_command_line_exits_two_on_a_setup_error(

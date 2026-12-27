@@ -130,7 +130,7 @@ def test_the_whole_catalog_passes_against_the_correct_toy(tmp_path: Path) -> Non
 
     assert report.setup_error is None, report.setup_error
     # ERR-6 is not applicable at either level: the profile declares no extension failures.
-    assert report.counts == {"pass": 19, "fail": 0, "not_applicable": 4, "not_verifiable": 0}
+    assert report.counts == {"pass": 21, "fail": 0, "not_applicable": 4, "not_verifiable": 0}
     assert report.result == "pass"
     _no_prompt_text(report)
 
@@ -433,7 +433,15 @@ def test_every_behavior_switch_is_known() -> None:
         "shared_credential_slot",
         "cooldown_per_model",
         "honor_body_destination",
+        "honor_base_url_only",
+        "use_body_key_once",
         "adopt_body_api_key",
+        "keep_body_key_for_same_tenant",
+        "keep_body_key_for_other_tenants",
+        "kept_key_first_only",
+        "kept_key_twentieth_only",
+        "kept_key_every_second",
+        "stop_answering_after_body_call",
         "forward_client_credential",
         "cache_ignores_tenant",
         "rate_limit_is_global",

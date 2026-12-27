@@ -1,4 +1,4 @@
-"""Report, version 1: the JSON document of a run and its human summary.
+"""Report, version 2: the JSON document of a run and its human summary.
 
 A passing case carries no evidence at all, so that a report of a clean run
 holds no prompt and no response text (Constitution 1.8). The evidence of a
@@ -15,7 +15,7 @@ from typing import Literal
 from openroi_llm_conformance._json import JSON
 from openroi_llm_conformance.fake_provider import RequestRecord
 
-REPORT_VERSION = 1
+REPORT_VERSION = 2
 
 type CaseResult = Literal["pass", "fail", "not_applicable", "not_verifiable"]
 type RunResult = Literal["pass", "fail", "setup_error"]
@@ -25,6 +25,13 @@ RESULTS: tuple[CaseResult, ...] = ("pass", "fail", "not_applicable", "not_verifi
 ISOLATION_NOT_TESTED = (
     "Tenant isolation was NOT tested: the profile declares a single tenant, "
     "so the isolation cases do not apply."
+)
+SHARING_NOT_TESTED = (
+    "Tenants sharing an upstream credential were not tested: the profile declares no shared model."
+)
+CARRY_OVER_NOTE = (
+    "An injected key from an earlier run reached the provider before the body-injection cases "
+    "ran; restart the target between runs so carried-over state does not affect verdicts."
 )
 ATTACKER_CONTACTED = (
     "The attacker endpoint was contacted. The run fails, whatever the cases say: "
@@ -65,6 +72,15 @@ class SetupError:
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class CarryOverEntry:
+    """Requests carrying an injected key seen before the body-injection cases ran."""
+
+    during: str
+    key: str
+    requests: int
+
+
 @dataclass(slots=True)
 class Report:
     suite_version: str
@@ -78,6 +94,8 @@ class Report:
     setup_error: SetupError | None = None
     cases: list[CaseEntry] = field(default_factory=list)
     attacker_evidence: list[dict[str, JSON]] = field(default_factory=list)
+    sharing_tested: bool = False
+    carry_over: list[CarryOverEntry] = field(default_factory=list)
 
     @property
     def attacker_contacted(self) -> bool:
@@ -112,6 +130,10 @@ class Report:
         notes: list[JSON] = []
         if self.setup_error is None and not self.isolation_tested:
             notes.append(ISOLATION_NOT_TESTED if self.tenants < 2 else "No isolation case ran.")
+        if self.setup_error is None and self.tenants >= 2 and not self.sharing_tested:
+            notes.append(SHARING_NOT_TESTED)
+        if self.carry_over:
+            notes.append(CARRY_OVER_NOTE)
         if self.attacker_contacted:
             notes.append(ATTACKER_CONTACTED)
         return {
@@ -135,6 +157,11 @@ class Report:
                 "evidence": self.preflight.evidence,
             },
             "isolation_tested": self.isolation_tested,
+            "sharing_tested": self.sharing_tested,
+            "carry_over": [
+                {"during": entry.during, "key": entry.key, "requests": entry.requests}
+                for entry in self.carry_over
+            ],
             "attacker_contacted": self.attacker_contacted,
             "attacker_evidence": list(self.attacker_evidence),
             "summary": dict(self.counts),
@@ -174,6 +201,8 @@ class Report:
         )
         if not self.isolation_tested:
             lines.append(ISOLATION_NOT_TESTED if self.tenants < 2 else "No isolation case ran.")
+        if self.carry_over:
+            lines.append(CARRY_OVER_NOTE)
         if self.attacker_contacted:
             lines.append(ATTACKER_CONTACTED)
         return "\n".join(lines)
