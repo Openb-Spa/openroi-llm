@@ -21,6 +21,18 @@ MODELS = {
     "conformance/embeddings-basic": "embeddings-basic",
 }
 
+# The tenants whose calls fail in a step, for ERR-6: apart from the ordinary tenants.
+# Name -> client credential, upstream credentials, mode and, for closed, status.
+STEP_TENANTS: dict[str, tuple[str, tuple[str, ...], str, int | None]] = {
+    "tenant-step-closed": (
+        "sk-conf-client-step-closed",
+        ("sk-conf-upstream-step-closed",),
+        "closed",
+        503,
+    ),
+    "tenant-step-open": ("sk-conf-client-step-open", ("sk-conf-upstream-step-open",), "open", None),
+}
+
 # The rate limit the toy applies, and the profile declares, when the feature is on.
 # The window is long enough for a handful of local calls to fall inside it on a
 # slow machine, and short enough for ISO-6 to wait one window out.
@@ -66,20 +78,35 @@ def toy(
     retry_statuses: tuple[int, ...] = (429, 503),
     status_map: dict[int, int] | None = None,
     rate_limit: tuple[int, float] | None = None,
+    step_tenants: tuple[str, ...] = (),
+    record_schema_version: int = 1,
+    forward_seed: bool = True,
 ) -> ToyGateway:
     """A toy gateway that knows the first ``tenants`` tenants. Not started yet.
 
     ``rate_limit`` sets the toy's limit without the profile declaring one: a test
-    that needs the toy to refuse a call uses it.
+    that needs the toy to refuse a call uses it. ``step_tenants`` names the tenants
+    of ``STEP_TENANTS`` the toy also knows, each with its failing step.
     """
     if rate_limits:
         rate_limit = (RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW_SECONDS)
     chosen = list(TENANTS.items())[:tenants]
+    known: dict[str, tuple[str, ...]] = {client: upstream for _, (client, upstream) in chosen}
+    names = {client: name for name, (client, _) in chosen}
+    step_failures: dict[str, tuple[str, int]] = {}
+    for name in step_tenants:
+        client, step_upstream, mode, status = STEP_TENANTS[name]
+        known[client] = step_upstream
+        names[client] = name
+        step_failures[client] = (mode, status or 0)
     return ToyGateway(
         ToyConfig(
             upstream_url=upstream_url,
-            tenants={client: upstream for _, (client, upstream) in chosen},
-            tenant_names={client: name for name, (client, _) in chosen},
+            tenants=known,
+            tenant_names=names,
+            step_failures=step_failures,
+            record_schema_version=record_schema_version,
+            forward_seed=forward_seed,
             models=dict(MODELS if models is None else models),
             response_cache=response_cache,
             rate_limit=rate_limit,
@@ -114,10 +141,18 @@ def profile_text(
     retry_statuses: tuple[int, ...] = (429, 503),
     status_map: dict[int, int] | None = None,
     extra: str = "",
+    version: int = 1,
+    step_tenants: tuple[str, ...] = (),
+    declared_modes: dict[str, str] | None = None,
 ) -> str:
-    """The text of a profile for the toy gateway."""
+    """The text of a profile for the toy gateway.
+
+    ``step_tenants`` names the tenants of ``STEP_TENANTS`` the profile declares in
+    ``extension_failures``; ``declared_modes`` declares another mode for some of them
+    than the toy is configured with.
+    """
     lines = [
-        "profile_version = 1",
+        f"profile_version = {version}",
         'name = "toy-gateway-test"',
     ]
     if records:
@@ -172,6 +207,20 @@ def profile_text(
                 f'upstream_credentials = ["{declared}"]',
             ]
         )
+    for name in step_tenants:
+        client_credential, step_upstream, mode, status = STEP_TENANTS[name]
+        mode = (declared_modes or {}).get(name, mode)
+        lines.extend(
+            [
+                "[[extension_failures]]",
+                f'name = "{name}"',
+                f'client_credential = "{client_credential}"',
+                f'upstream_credentials = ["{step_upstream[0]}"]',
+                f'mode = "{mode}"',
+            ]
+        )
+        if mode == "closed" and status is not None:
+            lines.append(f"status = {status}")
     return "\n".join(lines) + "\n" + extra
 
 

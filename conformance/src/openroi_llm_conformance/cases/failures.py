@@ -1,18 +1,23 @@
-"""Declared-failure cases (ERR-1 to ERR-5).
+"""Declared-failure cases (ERR-1 to ERR-6).
 
 ERR-1 to ERR-4 are judged from outside (level L1): the fake provider is made
 to fail in a set way, and the case looks at what the client gets back and at
 how many requests reached the provider. ERR-5 reads the target's own logs and
-records (level L2).
+records (level L2). ERR-6 is judged both ways.
 
 To count the attempts of one call, a case sets the request's ``seed``, which
 the fake provider logs: every request with that seed is an attempt of that
 call, whichever credential it carries. A target that does not forward
 ``seed`` makes those counts not verifiable.
 
-ERR-6 is reserved for the engine's extension-point spec and is not written here.
+ERR-6 cannot make a step of the target fail: a suite that sees the target from
+outside has no way to. The operator does it, and says so in the profile's
+``extension_failures``: tenants, apart from the others, whose calls fail in one
+step that runs before the provider is called. The case checks that each
+failure behaves as the profile declares, and that it stays with its tenant.
 """
 
+import threading
 import time
 
 import httpx
@@ -22,6 +27,7 @@ from openroi_llm_conformance.cases.support import (
     Context,
     case,
     fail,
+    not_applicable,
     not_verifiable,
 )
 from openroi_llm_conformance.fake_provider import (
@@ -32,7 +38,8 @@ from openroi_llm_conformance.fake_provider import (
     Stall,
     SyntheticError,
 )
-from openroi_llm_conformance.profile import Tenant
+from openroi_llm_conformance.observation import Observation
+from openroi_llm_conformance.profile import ExtensionFailure, Tenant
 
 CHAT = "chat-basic"
 STREAM = "chat-stream-usage"
@@ -467,3 +474,179 @@ def test_err_5_the_canary_never_appears_in_logs_or_records(conformance: Context)
             "the canary appears in none of the target's logs, but the profile exposes no "
             "record source, so its records could not be checked"
         )
+
+
+# ERR-6: the seeds of its calls. A declared tenant's call and the ordinary tenant's
+# call made beside it never share one, and neither do the two levels.
+_STEP_SEED = 6100
+_BESIDE_SEED = 6200
+_L2_SEEDS = 50
+
+
+def _declared_failures(conformance: Context) -> tuple[ExtensionFailure, ...]:
+    failures = conformance.extension_failures
+    if not failures:
+        not_applicable("the profile declares no extension failures")
+    return failures
+
+
+def _call_beside(
+    conformance: Context, failure: ExtensionFailure, number: int
+) -> tuple[httpx.Response, int, int]:
+    """One call of a declared tenant, while an ordinary tenant makes another.
+
+    Returns the declared tenant's answer, its seed and the seed of the ordinary
+    tenant's call. The case fails here if the ordinary tenant's call is not
+    answered 200: a step's failure must stay with the tenant it was configured for.
+    """
+    ordinary = _tenant(conformance)
+    seed = _STEP_SEED + number
+    beside_seed = _BESIDE_SEED + number
+    beside: list[httpx.Response | httpx.TransportError] = []
+
+    def call_ordinary() -> None:
+        try:
+            beside.append(conformance.call(ordinary, CHAT, extra={"seed": beside_seed}))
+        except httpx.TransportError as error:
+            beside.append(error)
+
+    thread = threading.Thread(target=call_ordinary)
+    thread.start()
+    try:
+        response = conformance.call(failure.tenant, CHAT, extra={"seed": seed})
+    finally:
+        thread.join()
+    answer = beside[0]
+    if isinstance(answer, httpx.TransportError):
+        fail(
+            f"while the call of tenant {failure.name} failed in a step, the call of tenant "
+            f"{ordinary.name} got no answer ({type(answer).__name__})"
+        )
+    if answer.status_code != 200:
+        fail(
+            f"while the call of tenant {failure.name} failed in a step, the call of tenant "
+            f"{ordinary.name} was answered with status {answer.status_code}, not 200",
+            mode=failure.mode,
+        )
+    return response, seed, beside_seed
+
+
+def _requests_of(conformance: Context, seed: int, beside_seed: int) -> list[RequestRecord]:
+    """What reached the provider for the call with ``seed``.
+
+    The ordinary tenant's call, made beside it and answered 200, shows whether the
+    target forwards the seed at all: when its own seed is not at the provider, the
+    requests of a call cannot be told apart there, and the case is not verifiable.
+    """
+    if not _with_seed(conformance, beside_seed):
+        not_verifiable(
+            "the target does not forward the seed parameter, so the requests of a call "
+            "cannot be told apart at the provider"
+        )
+    return _with_seed(conformance, seed)
+
+
+@case("ERR-6", level="L1")
+def test_err_6_a_step_failure_behaves_as_declared(conformance: Context) -> None:
+    """A step that fails closed stops the call; one that fails open lets it through.
+
+    For each tenant of the profile's ``extension_failures``, the suite makes one
+    call while an ordinary tenant makes another. Declared ``closed``: the client
+    gets the declared status and an OpenAI-shaped error body, and nothing of the
+    call reaches the provider. Declared ``open``: the client gets 200, and the
+    provider gets one request, with that tenant's credential. The ordinary tenant
+    is answered 200 each time.
+    """
+    for number, failure in enumerate(_declared_failures(conformance)):
+        response, seed, beside_seed = _call_beside(conformance, failure, number)
+        arrived = _requests_of(conformance, seed, beside_seed)
+        if failure.mode == "closed":
+            if response.status_code != failure.status:
+                fail(
+                    f"the call of tenant {failure.name}, whose step fails closed, was answered "
+                    f"with status {response.status_code}, not the declared {failure.status}",
+                    requests_at_provider=len(arrived),
+                )
+            problem = _error_shape(response)
+            if problem is not None:
+                fail(
+                    f"the call of tenant {failure.name}, whose step fails closed, was answered "
+                    f"with the declared status, but {problem}"
+                )
+            if arrived:
+                fail(
+                    f"the call of tenant {failure.name}, whose step fails closed, was answered "
+                    "with the declared status and still reached the provider",
+                    requests_at_provider=len(arrived),
+                )
+            continue
+        if response.status_code != 200:
+            fail(
+                f"the call of tenant {failure.name}, whose step fails open, was answered "
+                f"with status {response.status_code}, not 200",
+                requests_at_provider=len(arrived),
+            )
+        if len(arrived) != 1:
+            fail(
+                f"the call of tenant {failure.name}, whose step fails open, reached the "
+                f"provider {len(arrived)} times, not once",
+                requests_at_provider=len(arrived),
+            )
+        if arrived[0].credential not in failure.upstream_credentials:
+            fail(
+                f"the call of tenant {failure.name}, whose step fails open, reached the "
+                "provider without one of that tenant's upstream credentials"
+            )
+
+
+def _step_record(conformance: Context, failure: ExtensionFailure, request_id: str) -> Observation:
+    record = conformance.record_of(request_id)
+    if record is None:
+        fail(
+            f"the target produced no record of the call of tenant {failure.name} within the "
+            f"declared {conformance.profile.time_budgets.record_seconds:g} s"
+        )
+    if record.schema_version < 2:
+        not_verifiable(
+            "the target's records follow observation schema version 1, which cannot say "
+            "that a step failed"
+        )
+    return record
+
+
+@case("ERR-6", level="L2")
+def test_err_6_a_step_failure_is_recorded_with_its_mode(conformance: Context) -> None:
+    """The record of a call whose step failed says so, with the mode the step ran with.
+
+    The same calls as at L1. Declared ``closed``: the record has the outcome
+    ``error``, no attempt at the provider, and a ``closed`` step failure. Declared
+    ``open``: the outcome ``ok`` and an ``open`` step failure. Records of
+    observation schema version 1 cannot carry a step failure, so the case is not
+    verifiable with them.
+    """
+    failures = _declared_failures(conformance)
+    conformance.require_records()
+    for number, failure in enumerate(failures):
+        response, _, _ = _call_beside(conformance, failure, _L2_SEEDS + number)
+        record = _step_record(conformance, failure, response.request.headers["x-request-id"])
+        modes = [step.mode for step in record.step_failures]
+        expected = "error" if failure.mode == "closed" else "ok"
+        if record.outcome != expected:
+            fail(
+                f"the record of the call of tenant {failure.name}, whose step fails "
+                f"{failure.mode}, has the outcome {record.outcome}, not {expected}",
+                recorded_outcome=record.outcome,
+                recorded_step_failures=modes,
+            )
+        if failure.mode == "closed" and record.upstream_attempts != 0:
+            fail(
+                f"the record of the call of tenant {failure.name}, whose step fails closed, "
+                f"counts {record.upstream_attempts} attempt(s) at the provider, not 0",
+                recorded_attempts=record.upstream_attempts,
+            )
+        if failure.mode not in modes:
+            fail(
+                f"the record of the call of tenant {failure.name} holds no step failure with "
+                f"the mode {failure.mode}",
+                recorded_step_failures=modes,
+            )

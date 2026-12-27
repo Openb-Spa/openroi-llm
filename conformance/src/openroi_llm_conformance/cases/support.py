@@ -32,13 +32,14 @@ from openroi_llm_conformance.fake_provider import (
     load_route,
 )
 from openroi_llm_conformance.observation import Observation, RecordSource
-from openroi_llm_conformance.profile import ModelMapping, Profile, Tenant
+from openroi_llm_conformance.profile import ExtensionFailure, ModelMapping, Profile, Tenant
 from openroi_llm_conformance.prompts.catalog import Catalog
 from openroi_llm_conformance.recorder.cases import CASES, build_body
 from openroi_llm_conformance.recordings.format import Recording
 from openroi_llm_conformance.target_logs import LogSource
 
-CATALOG_VERSION = 1
+# Version 2 is version 1 plus ERR-6.
+CATALOG_VERSION = 2
 
 # The header that carries the suite's id for a call. A target's records give
 # it back as ``client_request_id``, and that is how a call finds its record.
@@ -203,6 +204,11 @@ class Context:
     @property
     def tenants(self) -> tuple[Tenant, ...]:
         return self.shared.profile.tenants
+
+    @property
+    def extension_failures(self) -> tuple[ExtensionFailure, ...]:
+        """The tenants whose calls fail in a step, as the profile declares. Not in ``tenants``."""
+        return self.shared.profile.extension_failures
 
     # Models and recordings.
 

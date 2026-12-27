@@ -10,7 +10,8 @@ The credentials are the profile's synthetic keys, handed to the engine through
 the environment variables ``engine.yaml`` names.
 
 Every applicable case must ``pass``, none ``fail`` or be ``not_verifiable``;
-ISO-5 and ISO-6 are ``not_applicable`` (no cache, no rate limits); the attacker
+ISO-5 and ISO-6 are ``not_applicable`` (no cache, no rate limits), and so is ERR-6
+(no extension failures declared yet); the attacker
 endpoint is never contacted. The suite's summary is printed, and its report is
 kept as ``report.json``; with ``OPENROI_CONFORMANCE_REPORT`` set, it is also
 copied there, for CI to show.
@@ -38,7 +39,9 @@ ENVIRON = {
     "CONFORMANCE_CLIENT_B": "sk-conf-client-b",
     "CONFORMANCE_UPSTREAM_B": "sk-conf-upstream-b",
 }
-NOT_APPLICABLE = {"ISO-5", "ISO-6"}
+# ERR-6 stays not applicable until the engine has steps to fail: the profile declares
+# no extension failures yet (spec 003, step 9).
+NOT_APPLICABLE = {"ISO-5", "ISO-6", "ERR-6"}
 START_SECONDS = 30
 SUITE_SECONDS = 600
 STOP_SECONDS = 30

@@ -15,8 +15,27 @@ def _toml_blocks() -> list[str]:
     return re.findall(r"^```toml\n(.*?)^```$", text, flags=re.DOTALL | re.MULTILINE)
 
 
-def test_the_readme_has_one_example_profile() -> None:
-    assert len(_toml_blocks()) == 1
+def test_the_readme_has_one_example_profile_and_the_list_of_version_2() -> None:
+    blocks = _toml_blocks()
+
+    assert len(blocks) == 2
+    assert blocks[0].startswith("profile_version = 1\n")
+    assert blocks[1].startswith("[[extension_failures]]\n")
+
+
+def test_the_readme_example_of_extension_failures_loads_in_a_version_2_profile() -> None:
+    example, failures = _toml_blocks()
+    text = example.replace("profile_version = 1\n", "profile_version = 2\n", 1) + "\n" + failures
+
+    profile = parse_profile(text, source="README.md")
+
+    assert profile.version == 2
+    assert [
+        (failure.name, failure.mode, failure.status) for failure in profile.extension_failures
+    ] == [
+        ("tenant-step-closed", "closed", 503),
+        ("tenant-step-open", "open", None),
+    ]
 
 
 def test_the_readme_example_profile_loads() -> None:

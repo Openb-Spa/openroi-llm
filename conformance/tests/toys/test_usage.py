@@ -129,7 +129,8 @@ def test_the_whole_catalog_passes_against_the_correct_toy(tmp_path: Path) -> Non
         )
 
     assert report.setup_error is None, report.setup_error
-    assert report.counts == {"pass": 19, "fail": 0, "not_applicable": 2, "not_verifiable": 0}
+    # ERR-6 is not applicable at either level: the profile declares no extension failures.
+    assert report.counts == {"pass": 19, "fail": 0, "not_applicable": 4, "not_verifiable": 0}
     assert report.result == "pass"
     _no_prompt_text(report)
 
@@ -450,4 +451,11 @@ def test_every_behavior_switch_is_known() -> None:
         "keep_silent_streams_alive",
         "log_prompts",
         "prompt_in_records",
+        "step_closed_goes_on",
+        "step_closed_after_provider",
+        "step_closed_wrong_status",
+        "step_closed_reshaped",
+        "step_open_stops",
+        "step_failure_not_recorded",
+        "step_failure_trips_everyone",
     }
