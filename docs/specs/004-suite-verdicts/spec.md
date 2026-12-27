@@ -1,6 +1,6 @@
 # 004 — Conformance suite: verdicts that tell causes apart
 
-**Status:** Draft. Written on 2026-12-26 from the Think in `think.md`, whose open questions the General Manager answered that day with the recommended option each. It is not approved: no code is written from it. It is executed after spec 003 closes, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** Approved by the General Manager on 2026-12-26. Written that day from the Think in `think.md`, whose open questions the General Manager answered with the recommended option each. It is executed after spec 003 closes, following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
 **Package:** `openroi-llm-conformance`, the suite. The engine changes only in the configuration and the profiles of its own conformance run.
 
