@@ -6,7 +6,9 @@
 # the suite's fake provider and recorded corpus only, with synthetic keys; no
 # real provider is called. There are two runs: the engine without steps, and the
 # engine with a step at every point of a call (spec 003). The suite's summaries
-# are printed and both JSON reports shown. The suite itself has its own gate, conformance.yml; here it is only
+# are printed and both JSON reports shown. Last, it measures the engine's overhead
+# (spec 008, ADR-029) on loopback, against a fake upstream, with synthetic keys, and
+# adds the table to the job summary; it fails only above twice the budget, 10 ms. The suite itself has its own gate, conformance.yml; here it is only
 # installed, from its path, for the engine's tests (ADR-018).
 # Actions are pinned by full commit SHA (Constitution 1.19, ADR-016).
 # The workflow reads the repository and nothing else: no secrets, no writes.
@@ -29,7 +31,7 @@ jobs:
   engine:
     name: Engine
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,4 +75,17 @@ jobs:
         if: always()
         env:
           REPORT: ${{ runner.temp }}/conformance-report-steps.json
+        run: if [ -f "$REPORT" ]; then cat "$REPORT"; else echo "No report was written."; fi
+
+      - name: Measure the engine's overhead
+        # bash as named, unlike the default shell, sets pipefail: tee keeps the exit code.
+        shell: bash
+        env:
+          REPORT: ${{ runner.temp }}/overhead.json
+        run: uv run --locked python -m tests.overhead --fail-above 10 --out "$REPORT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Show the overhead report
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/overhead.json
         run: if [ -f "$REPORT" ]; then cat "$REPORT"; else echo "No report was written."; fi
