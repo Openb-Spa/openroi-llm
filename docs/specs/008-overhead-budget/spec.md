@@ -1,6 +1,6 @@
 # 008 — The engine's overhead budget
 
-**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7), which the approval confirms: among them, this spec is executed before spec 005's code, and CI fails only above twice the budget. It follows `implementation-plan.md` once that plan is approved. Where writing the contract showed that the Think was incomplete, this spec departs from it; the section before last lists every departure.
+**Status:** In progress since 2026-12-28, following `implementation-plan.md` (approved that day). Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7), which the approval confirms: among them, this spec is executed before spec 005's code, and CI fails only above twice the budget. Where writing the contract showed that the Think was incomplete, this spec departs from it; the section before last lists every departure.
 
 **Package:** `openroi-llm`, the engine: its listening socket, a measurement under `tests/overhead/`, the `engine` workflow and the docs.
 
