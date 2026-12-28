@@ -1,4 +1,4 @@
-"""The per-call event, version 2: its checks, its lines, and the suite's reader."""
+"""The per-call event, version 3: its checks, its lines, and the suite's reader."""
 
 import json
 from dataclasses import replace
@@ -130,9 +130,10 @@ def test_the_event_line_holds_every_field_of_the_table_in_order() -> None:
         "raw_usage",
         "started_at",
         "upstream_headers_at",
+        "first_content_at",
         "ended_at",
     ]
-    assert data["event_version"] == 2
+    assert data["event_version"] == 3
     assert data["steps"] == []
     assert data["step_seconds"] == {}
     assert data["deployment"] == {
@@ -150,6 +151,7 @@ def test_the_event_line_holds_every_field_of_the_table_in_order() -> None:
     assert data["raw_usage"] == RAW_USAGE
     assert data["started_at"] == "2026-12-09T08:15:30.123Z"
     assert data["upstream_headers_at"] == "2026-12-09T08:15:30.373Z"
+    assert data["first_content_at"] is None
     assert data["ended_at"] == "2026-12-09T08:15:32.123Z"
 
 
@@ -429,6 +431,7 @@ def test_the_credentials_step_failure_is_recorded() -> None:
             "result": "over_budget",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         }
     ]
     assert data["step_seconds"] == {"authenticate": 0.00002, "credentials": 2.000135}
@@ -454,7 +457,7 @@ def test_the_event_is_frozen_and_carries_no_tenant_attributes() -> None:
         event.tenant = "tenant-b"  # type: ignore[misc]
     assert "attributes" not in CallEvent.__dataclass_fields__
     assert replace(event, tenant="tenant-b").tenant == "tenant-b"
-    assert event.event_version == 2
+    assert event.event_version == 3
 
 
 def test_now_is_an_aware_utc_time_and_finite_numbers_are_kept() -> None:
@@ -493,6 +496,7 @@ def test_the_steps_are_written_as_the_spec_names_them_in_the_order_they_happened
             "result": "replaced",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         },
         {
             "step": "before_call[1]",
@@ -500,15 +504,31 @@ def test_the_steps_are_written_as_the_spec_names_them_in_the_order_they_happened
             "result": "over_budget",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         },
-        {"step": "stream[0]", "mode": "open", "result": "raised", "count": 37, "step_code": None},
-        {"step": "stream[0]", "mode": "open", "result": "replaced", "count": 5, "step_code": None},
+        {
+            "step": "stream[0]",
+            "mode": "open",
+            "result": "raised",
+            "count": 37,
+            "step_code": None,
+            "step_details": None,
+        },
+        {
+            "step": "stream[0]",
+            "mode": "open",
+            "result": "replaced",
+            "count": 5,
+            "step_code": None,
+            "step_details": None,
+        },
         {
             "step": "call_end[0]",
             "mode": "open",
             "result": "wrong_type",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         },
     ]
     assert list(data["step_seconds"]) == [
@@ -534,6 +554,7 @@ def test_a_refusal_holds_the_steps_code() -> None:
             "result": "refused",
             "count": 1,
             "step_code": "quota_exceeded",
+            "step_details": None,
         }
     ]
 
@@ -865,3 +886,280 @@ def test_a_call_without_a_model_writes_no_observation_in_either_version(
     )
 
     assert serialize(listing, event_format) is None  # type: ignore[arg-type]
+
+
+# Version 3 (spec 005): answered calls, details of a refusal, the first content.
+
+FIRST_CONTENT = START + timedelta(milliseconds=900)
+
+
+def _answered(**changes: Any) -> CallEvent:
+    """An ok plain call that a ``before_call`` step answered: no attempt, no usage."""
+    fields: dict[str, Any] = {
+        "stream": False,
+        "upstream_attempts": 0,
+        "upstream_status": None,
+        "upstream_headers_at": None,
+        "usage": None,
+        "raw_usage": None,
+        "steps": (StepEntry("before_call[1]", "closed", "answered", 1, None),),
+    }
+    fields.update(changes)
+    return make(**fields)
+
+
+def _refused_with(step: str, status: int, **changes: Any) -> CallEvent:
+    fields: dict[str, Any] = {
+        "outcome": "error",
+        "status": status,
+        "error_code": "step_refused",
+        "stream": False,
+        "upstream_attempts": 0,
+        "upstream_status": None,
+        "upstream_headers_at": None,
+        "usage": None,
+        "raw_usage": None,
+        "steps": (StepEntry(step, "closed", "refused", 1, "denied"),),
+    }
+    fields.update(changes)
+    return make(**fields)
+
+
+def version_3() -> list[CallEvent]:
+    """Calls only version 3 can hold."""
+    return [
+        _answered(),
+        _answered(stream=True, first_content_at=FIRST_CONTENT),
+        _answered(
+            outcome="error",
+            status=422,
+            error_code="step_refused",
+            steps=(
+                StepEntry("before_call[0]", "closed", "answered", 1, None),
+                StepEntry("after_call[0]", "closed", "refused", 1, "blocked", ("RUT", "EMAIL")),
+            ),
+        ),
+        _answered(outcome="client_disconnect", status=200, stream=True),
+        _refused_with("before_call[0]", 401),
+        _refused_with("deployment_chosen[2]", 401),
+        _refused_with("credentials", 401),
+        _refused_with("credentials", 403),
+        make(first_content_at=FIRST_CONTENT),
+        make(first_content_at=START + timedelta(seconds=2)),  # at the end
+    ]
+
+
+def test_the_first_content_may_come_with_the_providers_headers() -> None:
+    at = START + timedelta(milliseconds=250)
+    assert make(first_content_at=at).first_content_at == at
+
+
+@pytest.mark.parametrize("event", version_3(), ids=lambda event: event.outcome)
+def test_what_only_version_3_holds_is_accepted_and_round_trips(event: CallEvent) -> None:
+    line = serialize(event, "event")
+    assert line is not None
+    data = json.loads(line)
+    rebuilt = replace(
+        event,
+        steps=[StepEntry(**entry) for entry in data["steps"]],
+        first_content_at=None
+        if data["first_content_at"] is None
+        else datetime.fromisoformat(data["first_content_at"]),
+    )
+    assert serialize(rebuilt, "event") == line
+    assert rebuilt.steps == event.steps
+
+
+def test_an_answered_call_is_written_with_no_attempt_and_no_usage() -> None:
+    line = serialize(_answered(stream=True, first_content_at=FIRST_CONTENT), "event")
+
+    assert line is not None
+    data = json.loads(line)
+    assert (data["outcome"], data["status"], data["error_code"]) == ("ok", 200, None)
+    assert (data["upstream_attempts"], data["upstream_status"]) == (0, None)
+    assert (data["usage"], data["usage_error"], data["raw_usage"]) == (None, None, None)
+    assert (data["upstream_headers_at"], data["first_content_at"]) == (
+        None,
+        "2026-12-09T08:15:31.023Z",
+    )
+    assert data["model"] == "conformance/chat-basic"
+    assert data["steps"] == [
+        {
+            "step": "before_call[1]",
+            "mode": "closed",
+            "result": "answered",
+            "count": 1,
+            "step_code": None,
+            "step_details": None,
+        }
+    ]
+
+
+def test_the_details_of_a_refusal_are_written_in_their_order() -> None:
+    event = _refused_with("before_call[0]", 422)
+    event = replace(
+        event, steps=(StepEntry("before_call[0]", "open", "refused", 1, "pii", ("RUT", "Email_2")),)
+    )
+
+    line = serialize(event, "event")
+
+    assert line is not None
+    assert json.loads(line)["steps"][0]["step_details"] == ["RUT", "Email_2"]
+    assert event.steps[0].step_details == ("RUT", "Email_2")
+
+
+def test_an_answered_call_writes_observations_the_suites_strict_reader_accepts() -> None:
+    events = [_answered(), _answered(stream=True, first_content_at=FIRST_CONTENT)]
+    for version, event_format in ((1, "observation-v1"), (2, "observation-v2")):
+        lines = [serialize(event, event_format) for event in events]  # type: ignore[arg-type]
+        text = b"".join(line for line in lines if line is not None).decode("utf-8")
+
+        records = parse_records(text, source="events.jsonl")
+
+        assert [record.schema_version for record in records] == [version, version]
+        assert [(r.outcome, r.upstream_attempts, r.usage) for r in records] == [
+            ("ok", 0, None),
+            ("ok", 0, None),
+        ]
+
+
+def test_neither_observation_holds_what_version_3_adds() -> None:
+    plain = make(first_content_at=FIRST_CONTENT)
+    assert serialize(plain, "observation-v1") == OBSERVATION_V1
+    for event in version_3():
+        for event_format in ("observation-v1", "observation-v2"):
+            line = serialize(event, event_format)
+            assert line is not None
+            assert b"first_content" not in line
+            assert b"answered" not in line
+            assert b"step_details" not in line
+            assert b"RUT" not in line
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        # answered
+        (
+            {"steps": (StepEntry("after_call[0]", "open", "answered", 1, None),)},
+            "a result its step cannot give",
+        ),
+        (
+            {"steps": (StepEntry("credentials", "closed", "answered", 1, None),)},
+            "a result its step cannot give",
+        ),
+        (
+            {"steps": (StepEntry("before_call[0]", "open", "answered", 2, None),)},
+            "answered once",
+        ),
+        (
+            {
+                "steps": (
+                    StepEntry("before_call[0]", "open", "answered", 1, None),
+                    StepEntry("before_call[1]", "open", "answered", 1, None),
+                )
+            },
+            "answered once",
+        ),
+        (
+            {"steps": (StepEntry("before_call[0]", "open", "answered", 1, "cached"),)},
+            "only a refusal",
+        ),
+        ({"upstream_attempts": 1}, "an answered call has a configured model, no attempt"),
+        ({"usage": COUNTERS, "raw_usage": RAW_USAGE}, "an answered call has a configured model"),
+        ({"raw_usage": RAW_USAGE}, "an answered call has a configured model"),
+        (
+            {"usage_error": "inconsistent", "raw_usage": RAW_USAGE},
+            "an answered call has a configured model",
+        ),
+        ({"model": None, "deployment": None}, "an answered call has a configured model"),
+        (
+            {
+                "outcome": "upstream_stream_error",
+                "error_code": "upstream_stream_error",
+                "stream": True,
+            },
+            "an answered call has a configured model",
+        ),
+        # an ok call of chat or embeddings: answered, or sent once
+        ({"steps": ()}, "answered by a step or sent upstream once"),
+        (
+            {"steps": (), "route": "embeddings", "model": "conformance/embed"},
+            "answered by a step or sent upstream once",
+        ),
+        # step_details
+        (
+            {"steps": (StepEntry("before_call[0]", "open", "answered", 1, None, ("RUT",)),)},
+            "step_details are 1 to 8 distinct words of a refusal",
+        ),
+        (
+            {"steps": (StepEntry("stream[0]", "open", "raised", 1, None, ("RUT",)),)},
+            "step_details are 1 to 8 distinct words of a refusal",
+        ),
+    ],
+)
+def test_an_answered_event_that_breaks_version_3_is_refused(
+    changes: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(EventError, match=message) as caught:
+        _answered(**changes)
+    assert CANARY not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        (),
+        ("RUT",) * 2,
+        tuple(f"code_{n}" for n in range(9)),
+        ("two words",),
+        ("1st",),
+        ("_rut",),
+        ("a" * 33,),
+        ("rút",),
+        (CANARY,),
+        ("RUT", 7),
+        "RUT",
+        {"RUT": 1},
+    ],
+    ids=repr,
+)
+def test_details_outside_their_shape_are_refused_without_being_shown(details: object) -> None:
+    entry = StepEntry("before_call[0]", "open", "refused", 1, "pii", details)  # type: ignore[arg-type]
+    with pytest.raises(EventError, match="step_details are 1 to 8") as caught:
+        _refused_with("before_call[0]", 422, steps=(entry,))
+    assert CANARY not in str(caught.value)
+
+
+def test_eight_distinct_details_are_accepted() -> None:
+    words = tuple(f"Code_{n}" for n in range(8))
+    entry = StepEntry("before_call[0]", "open", "refused", 1, "pii", words)
+    assert _refused_with("before_call[0]", 422, steps=(entry,)).steps[0].step_details == words
+
+
+@pytest.mark.parametrize("step", ["after_call[0]", "stream[0]"])
+def test_a_401_refusal_after_the_provider_was_called_is_refused(step: str) -> None:
+    with pytest.raises(EventError, match="a 401 refusal comes from a step before the provider"):
+        make(
+            outcome="error",
+            status=401,
+            error_code="step_refused",
+            stream=False,
+            steps=(StepEntry(step, "closed", "refused", 1, "denied"),),
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"stream": False, "first_content_at": FIRST_CONTENT}, "only a stream has"),
+        ({"first_content_at": START - timedelta(milliseconds=1)}, "must not go backwards"),
+        ({"first_content_at": START + timedelta(milliseconds=249)}, "must not go backwards"),
+        ({"first_content_at": START + timedelta(seconds=3)}, "must not go backwards"),
+        ({"first_content_at": "2026-12-09T08:15:31.023Z"}, "must be a datetime"),
+        ({"first_content_at": datetime(2026, 12, 9, 8, 15, 31)}, "time zone"),
+    ],
+)
+def test_a_first_content_at_out_of_place_is_refused(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(EventError, match=message):
+        make(**changes)

@@ -184,7 +184,8 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
 - **One event per call** of an authenticated tenant, on every exit: ok, error, a broken stream, a client that left, or a call cancelled at the stop.
   - Each event is one JSON line in `events.path`. It holds the tenant, the model, the outcome, the status, the provider's usage block exactly as received, and disjoint counters (`input`, `cache_read`, `cache_write`, `output`, `reasoning`).
   - It is metadata only: no prompt, no response, no provider message, no credential.
-  - It also holds what the steps did when they did not simply pass (`steps`) and the seconds spent inside them (`step_seconds`). The event is version 2.
+  - It also holds what the steps did when they did not simply pass (`steps`) and the seconds spent inside them (`step_seconds`).
+  - The event is version 3 (spec 005). Version 2 readers must be updated: each entry of `steps` gains `step_details` (the details of a refusal, else null), a `before_call` step may have `answered` the call itself (then the call has no attempt and no usage), and `first_content_at` is the time the first event of a stream that carries the answer was sent to the client (null otherwise). The log's `call` line follows it, with `first_content_ms`. The steps cannot answer or give details yet: the fields are written, empty.
   - `format: observation-v2` writes the projection that the conformance suite reads instead, with the steps that failed. `format: observation-v1` writes the projection of before, without them.
 - **A log of JSON lines,** metadata only, at any level. It holds one line per call, the start and stop of the engine, and its errors. Third-party records are written without their message.
 

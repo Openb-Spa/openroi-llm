@@ -237,6 +237,7 @@ def test_a_call_end_that_outlasts_the_stop_is_over_budget_and_its_event_is_writt
             "result": "over_budget",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         }
     ]
     lines = log_lines(tmp_path)
@@ -372,6 +373,7 @@ def test_the_steps_the_configuration_names_run_in_the_calls(
             "result": "refused",
             "count": 1,
             "step_code": "user_blocked",
+            "step_details": None,
         }
     ]
     assert second["steps"] == []

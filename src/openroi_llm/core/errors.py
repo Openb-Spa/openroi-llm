@@ -67,8 +67,12 @@ UPSTREAM_NUMBER_MAX: Final = 999_999_999
 REFUSAL_STATUSES: Final = frozenset({400, 403, 404, 409, 413, 422, 429, 503})
 """The statuses a step may refuse a call with."""
 
+STEP_DETAILS_MAX: Final = 8
+"""A refusal carries at most this many details (spec 005)."""
+
 _SHORT_WORD = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _STEP_CODE = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_STEP_DETAIL = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
 _RETRYABLE_REFUSALS = frozenset({429, 503})
 _RETRYABLE_UPSTREAM = frozenset({408, 429})
 
@@ -155,6 +159,17 @@ def is_step_code(value: object) -> bool:
     """Whether ``value`` is a step's own code: 1 to 48 lowercase letters, digits and
     ``_``, starting with a letter."""
     return type(value) is str and _STEP_CODE.fullmatch(value) is not None
+
+
+def is_step_details(value: object) -> bool:
+    """Whether ``value`` is the details of a refusal: a tuple of 1 to 8 distinct words,
+    each 1 to 32 letters, digits and ``_``, starting with a letter (spec 005)."""
+    return (
+        type(value) is tuple
+        and 1 <= len(value) <= STEP_DETAILS_MAX
+        and len(set(value)) == len(value)
+        and all(type(word) is str and _STEP_DETAIL.fullmatch(word) for word in value)
+    )
 
 
 @dataclass(frozen=True, slots=True)

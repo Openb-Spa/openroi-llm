@@ -1312,6 +1312,18 @@ def test_the_record_counts_each_step_and_result_in_the_order_it_first_happened()
     )
 
 
+def test_the_record_keeps_the_details_of_a_refusal_and_an_answer() -> None:
+    record = StepsRecord()
+
+    record.note("before_call[0]", "closed", "answered")
+    record.note("after_call[0]", "open", "refused", "pii", ("RUT", "EMAIL"))
+
+    assert record.entries() == (
+        StepEntry("before_call[0]", "closed", "answered", 1, None, None),
+        StepEntry("after_call[0]", "open", "refused", 1, "pii", ("RUT", "EMAIL")),
+    )
+
+
 def test_the_record_adds_up_the_seconds_of_each_point_to_the_microsecond() -> None:
     record = StepsRecord()
 
