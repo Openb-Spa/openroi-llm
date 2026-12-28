@@ -1,6 +1,6 @@
 # 005 — Steps for a control plane
 
-**Status:** Draft. Written on 2026-12-28 from the Think in `think.md`, whose eight open questions the General Manager answered that day with the recommended option each. It is not approved: no code is written from it. Spec 008 (the socket and the overhead budget) comes before its code, and spec 006 is executed after this spec closes. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose eight open questions the General Manager answered with the recommended option each. It is executed following `implementation-plan.md`, after spec 008 (closed on 2026-12-28), and spec 006 is executed after this spec closes. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
 **Package:** `openroi-llm`, the engine. The conformance suite does not change.
 
