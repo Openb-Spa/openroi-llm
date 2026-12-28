@@ -668,7 +668,7 @@ async def _serve(
         )
         credential = await run_credentials(engine.steps, tenant, upstream.deployment, state.steps)
     except StepRefused as refusal:
-        await answer.error(step_refused(refusal.status, refusal.code))
+        await answer.error(step_refused(refusal.status, refusal.code, refusal.details))
         return
     except StepFailure as error:
         state.failed_step = error.step
@@ -785,7 +785,7 @@ async def _relay_body(
                 steps, view, parsed, state.usage.usage, state.steps, _accept_answer
             )
         except StepRefused as refusal:
-            await answer.error(step_refused(refusal.status, refusal.code))
+            await answer.error(step_refused(refusal.status, refusal.code, refusal.details))
             return
         except StepFailure as error:
             state.failed_step = error.step
@@ -915,7 +915,7 @@ async def _relay_stream(
     except (UpstreamBodyTimeoutError, UpstreamBodyBrokenError, SseEventTooLarge, _UnseenEventError):
         broken = True
     except StepRefused as refusal:
-        error = step_refused(refusal.status, refusal.code)
+        error = step_refused(refusal.status, refusal.code, refusal.details)
     except StepFailure as failure:
         state.failed_step = failure.step
         state.step_failure = failure.reason

@@ -1,16 +1,17 @@
-"""The error table, version 1 (specs 002 and 003): every error the engine answers.
+"""The error table, version 1 (specs 002, 003 and 005): every error the engine answers.
 
 One place defines each code: its status, whether a client may retry, its
 ``type`` and its fixed message. The body is
 ``{"error": {"message", "type", "code", "retryable"}}``, plus ``upstream_code``
 and ``upstream_type`` for an error of the provider when its own ``code`` or
 ``type`` is a whole number or a short word, and ``step_code`` for a call a
-step refused (``step_refused``, added by spec 003).
+step refused (``step_refused``, added by spec 003), with ``step_details`` when
+the refusal has any (spec 005).
 
 No function here accepts a message: a message is always the engine's own fixed
 text. A provider's message can quote the prompt (Constitution §1.8), so it has
-no way in, and neither has a step's: a step refuses with a status and a short
-code of a fixed shape.
+no way in, and neither has a step's: a step refuses with a status, a short
+code and up to 8 short words, each of a fixed shape.
 """
 
 import json
@@ -64,8 +65,9 @@ FixedCode = Literal[
 UPSTREAM_NUMBER_MAX: Final = 999_999_999
 """A provider's ``code`` or ``type`` that is a whole number is kept up to 9 digits."""
 
-REFUSAL_STATUSES: Final = frozenset({400, 403, 404, 409, 413, 422, 429, 503})
-"""The statuses a step may refuse a call with."""
+REFUSAL_STATUSES: Final = frozenset({400, 401, 403, 404, 409, 413, 422, 429, 503})
+"""The statuses a step may refuse a call with. 401 only before the provider is
+called (spec 005): the runner checks where."""
 
 STEP_DETAILS_MAX: Final = 8
 """A refusal carries at most this many details (spec 005)."""
@@ -180,7 +182,8 @@ class EngineError:
     or ``step_refused``. ``provider_status`` is set for ``upstream_error`` only.
     ``upstream_code`` and ``upstream_type`` are set for the provider's errors only,
     and only to values ``keep_upstream_value`` keeps. ``step_status`` and
-    ``step_code`` are set for ``step_refused``, and only for it.
+    ``step_code`` are set for ``step_refused``, and only for it, and so is
+    ``step_details`` when the refusal has any.
     """
 
     code: ErrorCode
@@ -189,6 +192,7 @@ class EngineError:
     upstream_type: int | str | None = None
     step_status: int | None = None
     step_code: str | None = None
+    step_details: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.code not in ERROR_TABLE:
@@ -197,9 +201,12 @@ class EngineError:
         if refused != (self.step_status is not None) or refused != (self.step_code is not None):
             raise ValueError("a step's status and code go with step_refused, and only with it")
         if refused and not is_refusal_status(self.step_status):
-            raise ValueError("a step refuses with 400, 403, 404, 409, 413, 422, 429 or 503")
+            raise ValueError("a step refuses with 400, 401, 403, 404, 409, 413, 422, 429 or 503")
         if refused and not is_step_code(self.step_code):
             raise ValueError("a step's code is 1 to 48 lowercase letters, digits and '_'")
+        details = self.step_details
+        if details is not None and (not refused or not is_step_details(details)):
+            raise ValueError("step_details are 1 to 8 distinct words of a step's refusal")
         if (self.code == "upstream_error") != (self.provider_status is not None):
             raise ValueError("a provider status goes with upstream_error, and only with it")
         if self.provider_status is not None and (
@@ -262,6 +269,8 @@ class EngineError:
             error["upstream_type"] = self.upstream_type
         if self.step_code is not None:
             error["step_code"] = self.step_code
+        if self.step_details is not None:
+            error["step_details"] = list(self.step_details)
         return {"error": error}
 
     def json_bytes(self) -> bytes:
@@ -305,10 +314,15 @@ def upstream_stream_error(
     )
 
 
-def step_refused(status: int, step_code: str) -> EngineError:
-    """``step_refused``: a step refused the call, with its status and its own code.
+def step_refused(
+    status: int, step_code: str, step_details: tuple[str, ...] | None = None
+) -> EngineError:
+    """``step_refused``: a step refused the call, with its status, its own code and,
+    when it gave any, its details.
 
-    Raises ``ValueError`` for a status or a code outside the contract: the runner
-    checks both before it accepts a refusal.
+    Raises ``ValueError`` for a status, a code or details outside the contract: the
+    runner checks them before it accepts a refusal.
     """
-    return EngineError("step_refused", step_status=status, step_code=step_code)
+    return EngineError(
+        "step_refused", step_status=status, step_code=step_code, step_details=step_details
+    )

@@ -400,6 +400,36 @@ def test_a_refusal_ends_the_stream_with_an_error_event(
     assert (line["status"], line["error_code"]) == (200, "step_refused")
 
 
+@pytest.mark.parametrize("method", ["stream", "stream_end"])
+def test_a_refusal_with_details_ends_the_stream_with_them(method: str) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(422, "pii_blocked", ("RUT",))
+
+    answer, event = go(at("stream", doing(method, refuse)), *EVENTS, DONE)
+
+    error = error_of(answer.parts[-1])
+    assert (error["step_code"], error["step_details"]) == ("pii_blocked", ["RUT"])
+    assert (event.outcome, event.status) == ("error", 200)
+    assert event.steps[-1].step_details == ("RUT",)
+
+
+@pytest.mark.parametrize("method", ["stream", "stream_end"])
+@pytest.mark.parametrize("mode", ["closed", "open"])
+def test_a_401_refusal_in_a_stream_is_invalid_value(method: str, mode: str) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(401, "key_revoked")
+
+    answer, event = go(at("stream", doing(method, refuse, mode)), *EVENTS, DONE)
+
+    if mode == "closed":
+        assert error_of(answer.parts[-1])["code"] == "step_failed"
+        assert event.error_code == "step_failed"
+    else:
+        assert event.outcome == "ok"
+    # Open, it fails on each event it is given; closed, on the first.
+    assert [entry[:3] for entry in entries(event)] == [("stream[0]", mode, "invalid_value")]
+
+
 async def _raises(*_: object) -> object:
     raise RuntimeError(CANARY)
 
