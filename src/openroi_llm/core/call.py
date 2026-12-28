@@ -246,6 +246,13 @@ class _Answer:
     async def send(self, data: bytes) -> None:
         await self._responder.send(data, more=True)
 
+    async def send_content(self, data: bytes) -> None:
+        """Send an event that carries the answer. The first one sets ``first_content_at``,
+        taken once the server has it (spec 005)."""
+        await self._responder.send(data, more=True)
+        if self._state.first_content_at is None:
+            self._state.first_content_at = utc_now()
+
     async def end(self, data: bytes = b"") -> None:
         self._state.ended = True
         await self._responder.send(data, more=False)
@@ -799,7 +806,7 @@ async def _send_answered_stream(
                 await run_stream_event(steps, view, event, state.steps, accept) if steps else None
             )
             for sent in [event] if replaced is None else replaced:
-                await answer.send(_as_event(sent))
+                await answer.send_content(_as_event(sent))
         await _send_stream_end(answer, view, state.steps, steps, accept, ())
     except StepRefused as refusal:
         error = step_refused(refusal.status, refusal.code, refusal.details)
@@ -827,7 +834,7 @@ async def _send_stream_end(
     """The end of a stream, before ``[DONE]``: what ``stream_end`` returns, then the
     usage kept for the end. A provider's stream and an answered one share it."""
     for added in await run_stream_end(steps, view, record, accept):
-        await answer.send(_as_event(added))
+        await answer.send_content(_as_event(added))
     for kept in kept_usage:
         await answer.send(kept)
 
@@ -998,9 +1005,12 @@ async def _relay_stream(
             replaced = await run_stream_event(steps, view, parsed.data, state.steps, accept)
             if replaced is not None:
                 for new in replaced:
-                    await answer.send(_as_event(new))
+                    await answer.send_content(_as_event(new))
                 return None
-        await answer.send(event)
+        if info.kind == "other" and parsed.has_data:  # not [DONE], and not a comment
+            await answer.send_content(event)
+        else:
+            await answer.send(event)
         return None
 
     broken = False
