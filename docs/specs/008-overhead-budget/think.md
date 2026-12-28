@@ -1,6 +1,6 @@
 # 008 — The engine's overhead budget: Think
 
-**Status:** Draft, for review by the General Manager. Think phase of TPEV (PAD §6). No code.
+**Status:** Answered. The General Manager approved `spec.md` on 2026-12-28, with the recommended answer to each of Q-1 to Q-7. Think phase of TPEV (PAD §6). No code.
 
 **Date:** 2026-12-28.
 
@@ -150,13 +150,13 @@ None new. The harness uses `uvicorn` (ADR-020) and the standard library. `sniffi
 
 ## 10. Open questions for the General Manager
 
-- **[Q-1] The fix.** Create the socket with `IPPROTO_TCP`, keeping `create_server`'s options (recommended); or turn `TCP_NODELAY` on per connection inside uvicorn's handling?
-- **[Q-2] "Every step active".** One passing step at every point (recommended, as you asked); or five per point?
-- **[Q-3] The number.** p95 ≤ 5 ms for a plain call and for the first byte of a stream, at one call at a time, on Linux (recommended, as you asked). Should whole streams, embeddings and capacity be published without a budget (recommended), or get budgets too?
-- **[Q-4] Where the harness lives.** `tests/overhead/`, a command outside pytest (recommended: PAD's layout has no other place for it); or a new top-level folder?
-- **[Q-5] CI.** Run it in the `engine` workflow, show the report and fail only above twice the budget (recommended); run it without failing; or not run it in CI?
-- **[Q-6] Publication.** The ADR, Architecture §3 and §5, and a README section with the last numbers and the machine (recommended); or the ADR only?
-- **[Q-7] Order and slug.** Slug `008-overhead-budget`. Write `spec.md` from this Think as soon as it is answered, and execute it before spec 005's code, since it touches only `server/start.py`, a new folder under `tests/` and the docs (recommended); or after 005 and 006?
+- **[Q-1] The fix.** Create the socket with `IPPROTO_TCP`, keeping `create_server`'s options (recommended); or turn `TCP_NODELAY` on per connection inside uvicorn's handling? Answered on 2026-12-28: create the socket with `IPPROTO_TCP`, keeping `create_server`'s options.
+- **[Q-2] "Every step active".** One passing step at every point (recommended, as you asked); or five per point? Answered on 2026-12-28: one passing step at every point.
+- **[Q-3] The number.** p95 ≤ 5 ms for a plain call and for the first byte of a stream, at one call at a time, on Linux (recommended, as you asked). Should whole streams, embeddings and capacity be published without a budget (recommended), or get budgets too? Answered on 2026-12-28: p95 ≤ 5 ms for a plain call and for the first byte of a stream, one call at a time, on Linux; whole streams, embeddings and capacity published without a budget.
+- **[Q-4] Where the harness lives.** `tests/overhead/`, a command outside pytest (recommended: PAD's layout has no other place for it); or a new top-level folder? Answered on 2026-12-28: `tests/overhead/`, a command outside pytest.
+- **[Q-5] CI.** Run it in the `engine` workflow, show the report and fail only above twice the budget (recommended); run it without failing; or not run it in CI? Answered on 2026-12-28: run in the `engine` workflow, show the report, fail only above twice the budget.
+- **[Q-6] Publication.** The ADR, Architecture §3 and §5, and a README section with the last numbers and the machine (recommended); or the ADR only? Answered on 2026-12-28: the ADR, Architecture §3 and §5, and a README section with the last numbers and the machine.
+- **[Q-7] Order and slug.** Slug `008-overhead-budget`. Write `spec.md` from this Think as soon as it is answered, and execute it before spec 005's code, since it touches only `server/start.py`, a new folder under `tests/` and the docs (recommended); or after 005 and 006? Answered on 2026-12-28: slug `008-overhead-budget`; executed before spec 005's code.
 
 ## Sources
 

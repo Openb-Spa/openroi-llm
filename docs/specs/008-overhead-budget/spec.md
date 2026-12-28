@@ -1,6 +1,6 @@
 # 008 — The engine's overhead budget
 
-**Status:** Draft, written on 2026-12-28 from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7). The General Manager asked for this spec on 2026-12-28 (fix the listening socket and set P-8 by ADR at p95 ≤ 5 ms), but has not yet confirmed the seven answers, Q-7 above all: the order relative to spec 005. Not approved: no code is written from it.
+**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7), which the approval confirms: among them, this spec is executed before spec 005's code, and CI fails only above twice the budget. It follows `implementation-plan.md` once that plan is approved. Where writing the contract showed that the Think was incomplete, this spec departs from it; the section before last lists every departure.
 
 **Package:** `openroi-llm`, the engine: its listening socket, a measurement under `tests/overhead/`, the `engine` workflow and the docs.
 
@@ -131,5 +131,4 @@ A new ADR in `docs/Architecture.md`, numbered after the last ADR when the spec's
 
 ## Open items after this spec
 
-- The seven answers of the Think wait for the General Manager's confirmation. Q-7 is the order: before spec 005's code (recommended) or after 005 and 006.
 - Pending decisions in `docs/Architecture.md` §5: P-6, P-7, P-9, P-10, P-12, P-13 and P-14, as before. P-8 is closed by this spec's ADR.
