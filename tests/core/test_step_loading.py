@@ -43,6 +43,30 @@ def test_both_steps_replaced() -> None:
     assert type(steps.credentials_budget) is float
 
 
+def test_a_credentials_step_with_credentials_for_is_called_with_the_call() -> None:
+    steps = load_steps(authenticate=None, credentials=f"{SAMPLES}:CREDENTIALS_FOR", tenants=())
+    assert steps.credentials is step_samples.CREDENTIALS_FOR
+    assert (steps.credentials_takes_call, steps.credentials_budget) == (True, 3.0)
+
+    version_1 = load_steps(authenticate=None, credentials=f"{SAMPLES}:CREDENTIALS", tenants=())
+    assert version_1.credentials_takes_call is False
+    built_in = load_steps(authenticate=None, credentials=None, tenants=())
+    assert built_in.credentials_takes_call is True
+
+
+@pytest.mark.parametrize(
+    ("reference", "problem"),
+    [
+        ("BOTH_CREDENTIALS", "defines both credentials and credentials_for; it must define one"),
+        ("CREDENTIALS_RAISE_ON_READ", "raised an error when its attributes were read"),
+    ],
+)
+def test_a_credentials_step_with_both_methods_does_not_start(reference: str, problem: str) -> None:
+    error = refused(credentials=f"{SAMPLES}:{reference}")
+    assert error.where == f"openroi_llm.steps.credentials ({SAMPLES}:{reference})"
+    assert error.problem == problem
+
+
 def test_one_step_replaced_and_the_other_built_in() -> None:
     steps = load_steps(authenticate=None, credentials=f"{SAMPLES}:CREDENTIALS", tenants=())
     assert isinstance(steps.authenticate, BuiltinAuthenticate)

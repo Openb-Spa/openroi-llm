@@ -151,6 +151,7 @@ def _steps(authenticate: str = "ok", credentials: str = "ok") -> ReadySteps:
         credentials=builtin.credentials if credentials == "ok" else _Credentials(credentials),
         authenticate_budget=0.2,
         credentials_budget=0.2,
+        credentials_takes_call=builtin.credentials_takes_call if credentials == "ok" else False,
     )
 
 

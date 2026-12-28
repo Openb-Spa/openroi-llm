@@ -1,7 +1,9 @@
 """Choosing the steps at start: the built-in ones, or those the configuration names.
 
 ``openroi_llm.steps.authenticate`` and ``openroi_llm.steps.credentials`` may name
-an object, ``package.module:name``, that implements the step. The object is
+an object, ``package.module:name``, that implements the step: for
+``credentials``, with a ``credentials`` method of version 1 or a
+``credentials_for`` method (spec 005), never both. The object is
 used as it is: it is not called or built, so a class is refused. The module is
 imported at start; a reference that cannot be imported, an attribute that is
 not there, or an object that does not declare the contract stops the start.
@@ -28,6 +30,7 @@ from openroi_llm.core.steps import (
     POINTS,
     STEP_REFERENCE,
     AuthenticateStep,
+    CredentialsForStep,
     CredentialsStep,
     Point,
     ReadyChains,
@@ -35,6 +38,7 @@ from openroi_llm.core.steps import (
     ReadySteps,
     StepContractError,
     check_step,
+    credentials_method,
     ready_step,
 )
 
@@ -99,14 +103,15 @@ def load_steps(
     authenticate_budget = check_step(
         chosen_authenticate, "authenticate", _where("authenticate", authenticate)
     )
-    credentials_budget = check_step(
-        chosen_credentials, "credentials", _where("credentials", credentials)
-    )
+    where = _where("credentials", credentials)
+    method = credentials_method(chosen_credentials, where)
+    credentials_budget = check_step(chosen_credentials, "credentials", where, method=method)
     return ReadySteps(
         authenticate=cast("AuthenticateStep", chosen_authenticate),
-        credentials=cast("CredentialsStep", chosen_credentials),
+        credentials=cast("CredentialsStep | CredentialsForStep", chosen_credentials),
         authenticate_budget=authenticate_budget,
         credentials_budget=credentials_budget,
+        credentials_takes_call=method == "credentials_for",
     )
 
 

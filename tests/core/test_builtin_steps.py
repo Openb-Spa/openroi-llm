@@ -15,7 +15,13 @@ from openroi_llm.core.builtin_steps import (
 )
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.step_loading import load_steps
-from openroi_llm.core.steps import DeploymentView, StepFailure, run_authenticate, run_credentials
+from openroi_llm.core.steps import (
+    CallView,
+    DeploymentView,
+    StepFailure,
+    run_authenticate,
+    run_credentials,
+)
 from openroi_llm.core.tenant import TenantContext
 
 CANARY = "sk-conf-canary-builtin"
@@ -45,6 +51,10 @@ TENANTS: tuple[Tenant, ...] = (
 
 def deployment(client_model: str) -> DeploymentView:
     return DeploymentView(client_model, "openai", "m", "http://127.0.0.1/v1")
+
+
+def call_of(tenant: str) -> CallView:
+    return CallView("call-1", TenantContext(tenant), "chat.completions", False)
 
 
 def authenticate(credential: Secret, tenants: Sequence[TenantCredentials] = TENANTS) -> object:
@@ -115,7 +125,7 @@ def test_credentials_takes_the_model_entry_then_the_star(
     tenant: str, model: str, expected: Secret
 ) -> None:
     step = BuiltinCredentials(TENANTS)
-    found = asyncio.run(step.credentials(TenantContext(tenant), deployment(model)))
+    found = asyncio.run(step.credentials_for(call_of(tenant), deployment(model)))
     assert found is expected
 
 
@@ -125,14 +135,14 @@ def test_the_built_in_steps_through_the_runner() -> None:
     context = asyncio.run(run_authenticate(steps, Secret(B_CLIENT.reveal()), "embeddings"))
     assert context == TenantContext("tenant-b")
     assert context is not None
-    secret = asyncio.run(run_credentials(steps, context, deployment(CHAT)))
+    secret = asyncio.run(run_credentials(steps, call_of(context.tenant), deployment(CHAT)))
     assert secret is B_STAR
 
 
 def test_a_tenant_outside_the_table_fails_closed() -> None:
     steps = load_steps(authenticate=None, credentials=None, tenants=TENANTS)
     with pytest.raises(StepFailure) as caught:
-        asyncio.run(run_credentials(steps, TenantContext("tenant-z"), deployment(CHAT)))
+        asyncio.run(run_credentials(steps, call_of("tenant-z"), deployment(CHAT)))
     assert (caught.value.step, caught.value.reason) == ("credentials", "raised")
 
 
