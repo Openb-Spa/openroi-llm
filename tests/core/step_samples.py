@@ -6,7 +6,7 @@ Each test names one with ``tests.core.step_samples:NAME``.
 import math
 
 from openroi_llm.core.secret import Secret
-from openroi_llm.core.steps import DeploymentView, Route
+from openroi_llm.core.steps import CallView, DeploymentView, Route
 from openroi_llm.core.tenant import TenantContext
 
 CANARY = "sk-conf-canary-samples-77d1"
@@ -28,8 +28,32 @@ class SampleCredentials:
         return Secret(f"{CANARY}-upstream")
 
 
+class SampleCredentialsFor:
+    failure_mode = "closed"
+    budget_seconds = 3
+
+    async def credentials_for(self, call: CallView, deployment: DeploymentView) -> Secret:
+        return Secret(f"{CANARY}-upstream")
+
+
+class SampleBothCredentials(SampleCredentials):
+    async def credentials_for(self, call: CallView, deployment: DeploymentView) -> Secret:
+        return Secret(f"{CANARY}-upstream")
+
+
+class _CredentialsForReadingRaises:
+    failure_mode = "closed"
+    budget_seconds = 1.0
+
+    def __getattr__(self, name: str) -> object:
+        raise RuntimeError(CANARY)
+
+
 AUTHENTICATE = SampleAuthenticate()
 CREDENTIALS = SampleCredentials()
+CREDENTIALS_FOR = SampleCredentialsFor()
+BOTH_CREDENTIALS = SampleBothCredentials()
+CREDENTIALS_RAISE_ON_READ = _CredentialsForReadingRaises()
 NOT_A_STEP = object()
 
 

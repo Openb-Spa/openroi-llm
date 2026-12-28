@@ -8,7 +8,9 @@ A step is an object with three things:
 - an ``async`` method named after its point.
 
 **Version 1** has two steps, one object each: ``authenticate`` and
-``credentials``. Both are closed only. **Version 2** adds five points, each with
+``credentials``. Both are closed only. A ``credentials`` step may instead define
+``credentials_for(call, deployment)``, which receives the call and may refuse
+(spec 005); it defines one of the two, never both. **Version 2** adds five points, each with
 a chain of steps run in order: ``before_call``, ``deployment_chosen``,
 ``after_call``, ``stream`` (with ``stream_end``) and ``call_end``. A version 1
 step loads and works unchanged.
@@ -215,7 +217,7 @@ class AuthenticateStep(Protocol):
 
 
 class CredentialsStep(Protocol):
-    """Gives the upstream credential for a tenant and the chosen deployment."""
+    """Gives the upstream credential for a tenant and the chosen deployment (version 1)."""
 
     @property
     def failure_mode(self) -> str: ...
@@ -224,6 +226,24 @@ class CredentialsStep(Protocol):
     def budget_seconds(self) -> float: ...
 
     async def credentials(self, tenant: TenantContext, deployment: DeploymentView) -> Secret: ...
+
+
+class CredentialsForStep(Protocol):
+    """Gives the upstream credential for the call and the chosen deployment, or refuses.
+
+    It receives the call, with its scope (spec 005). It is the ``credentials`` step
+    of a configuration, closed only, and defines no ``credentials`` method.
+    """
+
+    @property
+    def failure_mode(self) -> str: ...
+
+    @property
+    def budget_seconds(self) -> float: ...
+
+    async def credentials_for(
+        self, call: CallView, deployment: DeploymentView
+    ) -> Secret | Refuse: ...
 
 
 class BeforeCallStep(Protocol):
@@ -340,12 +360,17 @@ class StepContractError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class ReadySteps:
-    """Both steps, checked, with the budgets they declared at start."""
+    """Both steps, checked, with the budgets they declared at start.
+
+    ``credentials_takes_call`` says which method the ``credentials`` step has:
+    ``credentials_for`` when true, ``credentials`` of version 1 otherwise.
+    """
 
     authenticate: AuthenticateStep
-    credentials: CredentialsStep
+    credentials: CredentialsStep | CredentialsForStep
     authenticate_budget: float
     credentials_budget: float
+    credentials_takes_call: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,20 +440,38 @@ def _checked(step: object, methods: tuple[str, ...], where: str) -> tuple[object
     return failure_mode, float(budget)
 
 
-def check_step(step: object, name: StepName, where: str) -> float:
+def check_step(step: object, name: StepName, where: str, *, method: str | None = None) -> float:
     """Check that ``step`` declares the contract of ``authenticate`` or ``credentials``.
 
-    Returns its budget. Both steps are closed only, as in version 1.
+    Returns its budget. Both steps are closed only, as in version 1. ``method`` is
+    the step's async method, when it is not named after the step:
+    ``credentials_for`` (see ``credentials_method``).
     """
     if inspect.isclass(step):
         _fail(where, "names a class; it must name an object that implements the step")
-    declared = _declared(step, (name,))
+    called = name if method is None else method
+    declared = _declared(step, (called,))
     if declared is None:
         _fail(where, "raised an error when its attributes were read")
     failure_mode = declared[0]
     if type(failure_mode) is not str or failure_mode != FAILURE_MODE_CLOSED:
         _fail(where, f'declares no failure_mode "closed", the only mode {name} allows')
-    return _checked(step, (name,), where)[1]
+    return _checked(step, (called,), where)[1]
+
+
+def credentials_method(step: object, where: str) -> Literal["credentials", "credentials_for"]:
+    """Which method a ``credentials`` step defines: exactly one of the two.
+
+    Call it before ``check_step``. Raises ``StepContractError`` when the step
+    defines both, so that each step has one way in.
+    """
+    declared = _declared(step, ("credentials", "credentials_for"))
+    if declared is None:
+        _fail(where, "raised an error when its attributes were read")
+    old, new = declared[2]
+    if old is not None and new is not None:
+        _fail(where, "defines both credentials and credentials_for; it must define one")
+    return "credentials_for" if new is not None else "credentials"
 
 
 def ready_step(
@@ -599,27 +642,60 @@ def _is_visible_ascii(text: str) -> bool:
 
 async def run_credentials(
     steps: ReadySteps,
-    tenant: TenantContext,
+    call: CallView,
     deployment: DeploymentView,
     record: StepsRecord | None = None,
 ) -> Secret:
-    """The upstream credential for this tenant and deployment.
+    """The upstream credential for this call and deployment.
 
-    Raises ``StepFailure`` (503 ``step_failed``) when the step fails. A credential
-    that is empty or not visible ASCII is refused: it would not fit a header.
+    A step of version 1 is called as ``credentials(tenant, deployment)``; one that
+    defines ``credentials_for`` receives the call, and may refuse it.
+
+    Raises ``StepRefused`` for a refusal and ``StepFailure`` (503 ``step_failed``)
+    when the step fails. A credential that is empty or not visible ASCII is refused:
+    it would not fit a header. So is a refusal outside the contract.
     """
     step = steps.credentials
-    result = await _within_budget(
-        "credentials",
-        steps.credentials_budget,
-        record,
-        lambda: step.credentials(tenant, deployment),
-    )
+    if steps.credentials_takes_call:
+        taking_call = cast(CredentialsForStep, step)
+        result = await _within_budget(
+            "credentials",
+            steps.credentials_budget,
+            record,
+            lambda: taking_call.credentials_for(call, deployment),
+        )
+    else:
+        version_1 = cast(CredentialsStep, step)
+        result = await _within_budget(
+            "credentials",
+            steps.credentials_budget,
+            record,
+            lambda: version_1.credentials(call.tenant, deployment),
+        )
+    if steps.credentials_takes_call and type(result) is Refuse:
+        _refused_credentials(record, result)
     if not isinstance(result, Secret):
         _closed_failure("credentials", record, "wrong_type")
     if not _is_visible_ascii(result.reveal()):
         _closed_failure("credentials", record, "invalid_value")
     return result
+
+
+def _refused_credentials(record: StepsRecord | None, refusal: Refuse) -> NoReturn:
+    """End the call with the refusal of ``credentials_for``, which runs before the
+    provider is called: a 401 is allowed. One outside the contract is a failure."""
+    try:
+        details = _details_of(refusal)
+    except ValueError:
+        details, valid = None, False
+    else:
+        valid = is_refusal_status(refusal.status) and is_step_code(refusal.code)
+    # Raised here, outside any handler, so nothing of the step's is chained.
+    if not valid:
+        _closed_failure("credentials", record, "invalid_value")
+    if record is not None:
+        record.note("credentials", "closed", "refused", refusal.code, details)
+    raise StepRefused("credentials", refusal.status, refusal.code, details)
 
 
 # Copies. A body and an event are JSON values: objects with string keys, lists,

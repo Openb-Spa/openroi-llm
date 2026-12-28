@@ -14,12 +14,14 @@ import pytest
 
 from openroi_llm.core.call import REFUSED_FIELDS, Engine
 from openroi_llm.core.event import CallEvent
+from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
     CallView,
     DeploymentView,
     Pass,
     Point,
     ReadyChains,
+    ReadySteps,
     Refuse,
     Replace,
     ReplaceEvents,
@@ -36,6 +38,7 @@ from tests.call.support import (
     chat,
     deployment,
     engine,
+    ready_steps,
     request,
     sink_of,
 )
@@ -61,7 +64,7 @@ BEFORE_THE_PROVIDER = ("before_call", "deployment_chosen")
 
 
 async def _go(
-    steps: ReadyChains | None,
+    point_chains: ReadyChains | None,
     body: dict[str, Any],
     handler: Handler,
     path: str,
@@ -73,7 +76,7 @@ async def _go(
                 deployment("m", server.url + "/v1", "up-m"),
                 deployment("other", server.url + "/v1", "up-other"),
             ],
-            chains=steps,
+            chains=point_chains,
             **options,
         )
         answer = await call(running, request(path, body))
@@ -81,7 +84,7 @@ async def _go(
 
 
 def go(
-    steps: ReadyChains | None,
+    point_chains: ReadyChains | None,
     body: dict[str, Any] | None = None,
     *,
     handler: Handler | None = None,
@@ -90,7 +93,7 @@ def go(
 ) -> tuple[Answer, CallEvent, LocalServer]:
     handler = handler or plain(200, ANSWER_BYTES)
     answer, running, server = asyncio.run(
-        _go(steps, chat("m") if body is None else body, handler, path, **options)
+        _go(point_chains, chat("m") if body is None else body, handler, path, **options)
     )
     (event,) = sink_of(running).events
     return answer, event, server
@@ -366,6 +369,71 @@ def test_a_refusal_with_details_gives_them_to_the_client_and_the_event(
     assert (entry.step_code, entry.step_details) == ("pii_blocked", ("RUT", "EMAIL"))
     (line,) = logs.events("call")
     assert line["steps"][0]["step_details"] == ["RUT", "EMAIL"]
+
+
+class _KeyByScope:
+    """A ``credentials`` step that receives the call: it records which key it chose."""
+
+    failure_mode = "closed"
+    budget_seconds = 1.0
+
+    def __init__(self, result: object) -> None:
+        self.result = result
+
+    async def credentials_for(self, call: CallView, deployment: DeploymentView) -> object:
+        call.scope["key_scope"] = "tenant"
+        return self.result
+
+
+def _with_credentials_for(result: object) -> ReadySteps:
+    built_in = ready_steps()
+    return ReadySteps(
+        built_in.authenticate,
+        _KeyByScope(result),  # type: ignore[arg-type]
+        1.0,
+        1.0,
+        credentials_takes_call=True,
+    )
+
+
+def test_credentials_for_gives_the_key_and_call_end_reads_what_it_wrote() -> None:
+    seen: list[object] = []
+
+    async def read_scope(call: CallView, event: object) -> object:
+        seen.append(call.scope.get("key_scope"))
+        return None
+
+    answer, event, server = go(
+        chains(call_end=[doing("call_end", read_scope, "open")]),
+        steps=_with_credentials_for(Secret("sk-conf-upstream-for")),
+    )
+
+    assert answer.status == 200
+    (received,) = server.received
+    assert received.header("authorization") == "Bearer sk-conf-upstream-for"
+    assert seen == ["tenant"]
+    assert (event.outcome, event.upstream_attempts, entries(event)) == ("ok", 1, [])
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "provider_key_missing"), (401, "key_revoked")])
+def test_a_refusal_of_credentials_for_sends_nothing(tmp_path: Path, status: int, code: str) -> None:
+    with captured_logs(tmp_path) as logs:
+        answer, event, server = go(None, steps=_with_credentials_for(Refuse(status, code)))
+
+    assert answer.status == status
+    assert error_of(answer) == {
+        "message": "A step of the engine refused the call.",
+        "type": "refused_error",
+        "code": "step_refused",
+        "retryable": False,
+        "step_code": code,
+    }
+    assert server.received == []
+    assert (event.outcome, event.status, event.error_code) == ("error", status, "step_refused")
+    assert (event.upstream_attempts, event.model) == (0, "m")
+    assert entries(event) == [("credentials", "closed", "refused", 1, code)]
+    (line,) = logs.events("call")
+    assert line["steps"][0]["step"] == "credentials"
 
 
 def test_a_call_ended_by_after_call_keeps_the_providers_status_and_usage() -> None:

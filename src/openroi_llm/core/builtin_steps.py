@@ -9,7 +9,9 @@ package (``openroi_llm.config.Tenant`` has that shape).
   goes through the whole table: when it answers does not depend on which tenant
   matched, or where.
 - ``credentials`` gives the tenant's credential for the client model, else its
-  ``"*"`` entry; the configuration loader guarantees one of them.
+  ``"*"`` entry; the configuration loader guarantees one of them. It does so
+  through ``credentials_for(call, deployment)`` (spec 005), so that it and an
+  operator's step that receives the call run on one path. It never refuses.
 
 Each declares ``failure_mode = "closed"`` and a budget of 1 second.
 """
@@ -19,7 +21,7 @@ from collections.abc import Sequence
 from typing import Final, Protocol
 
 from openroi_llm.core.secret import Secret
-from openroi_llm.core.steps import DeploymentView, Route
+from openroi_llm.core.steps import CallView, DeploymentView, Route
 from openroi_llm.core.tenant import TenantContext
 
 BUILTIN_BUDGET_SECONDS: Final = 1.0
@@ -74,7 +76,7 @@ class BuiltinCredentials:
     def __repr__(self) -> str:
         return f"BuiltinCredentials({len(self._tenants)} tenants)"
 
-    async def credentials(self, tenant: TenantContext, deployment: DeploymentView) -> Secret:
+    async def credentials_for(self, call: CallView, deployment: DeploymentView) -> Secret:
         # A tenant that is not in the table (a replaced authenticate may name one)
         # raises KeyError here, and the runner answers step_failed.
-        return self._tenants[tenant.tenant].upstream_credential(deployment.client_model)
+        return self._tenants[call.tenant.tenant].upstream_credential(deployment.client_model)

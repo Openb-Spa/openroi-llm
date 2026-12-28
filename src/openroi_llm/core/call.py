@@ -666,7 +666,7 @@ async def _serve(
         await run_deployment_chosen(
             chains.deployment_chosen, view, upstream.deployment, state.steps
         )
-        credential = await run_credentials(engine.steps, tenant, upstream.deployment, state.steps)
+        credential = await run_credentials(engine.steps, view, upstream.deployment, state.steps)
     except StepRefused as refusal:
         await answer.error(step_refused(refusal.status, refusal.code, refusal.details))
         return

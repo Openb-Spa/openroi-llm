@@ -14,6 +14,7 @@ import pytest
 
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
+    CallView,
     DeploymentView,
     ReadySteps,
     Route,
@@ -27,6 +28,7 @@ CANARY = "sk-conf-canary-steps-2d7e"
 SHORT = 0.05
 DEPLOYMENT = DeploymentView("conformance/chat-basic", "openai", "chat-basic", "http://127.0.0.1/v1")
 TENANT = TenantContext("tenant-a")
+CALL = CallView("0123456789abcdef0123456789abcdef", TENANT, "chat.completions", False)
 
 
 class Authenticate:
@@ -84,7 +86,7 @@ def authenticate_with(steps: ReadySteps) -> TenantContext | None:
 
 
 def credentials_with(steps: ReadySteps) -> Secret:
-    return asyncio.run(run_credentials(steps, TENANT, DEPLOYMENT))
+    return asyncio.run(run_credentials(steps, CALL, DEPLOYMENT))
 
 
 def assert_failure(error: StepFailure, step: str, reason: str) -> None:
@@ -135,7 +137,7 @@ def test_the_step_receives_what_the_spec_says() -> None:
 
     steps = ReadySteps(Recording(), Recording(), 1.0, 1.0)
     asyncio.run(run_authenticate(steps, Secret(CANARY), "embeddings"))
-    asyncio.run(run_credentials(steps, TENANT, DEPLOYMENT))
+    asyncio.run(run_credentials(steps, CALL, DEPLOYMENT))
 
     assert seen == [CANARY, "embeddings", TENANT, DEPLOYMENT]
 
@@ -248,7 +250,7 @@ def test_a_cancellation_from_outside_goes_on(step: str) -> None:
         call: Awaitable[object] = (
             run_authenticate(steps, Secret(CANARY), "models")
             if step == "authenticate"
-            else run_credentials(steps, TENANT, DEPLOYMENT)
+            else run_credentials(steps, CALL, DEPLOYMENT)
         )
         task = asyncio.ensure_future(call)
         await started.wait()

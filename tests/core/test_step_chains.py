@@ -1493,7 +1493,7 @@ def test_a_version_1_step_runs_unchanged_and_its_time_is_recorded() -> None:
 
     async def go() -> tuple[TenantContext | None, Secret]:
         tenant = await run_authenticate(steps, Secret(CANARY), "chat.completions", record)
-        return tenant, await run_credentials(steps, TENANT, DEPLOYMENT, record)
+        return tenant, await run_credentials(steps, call(), DEPLOYMENT, record)
 
     tenant, credential = asyncio.run(go())
 
@@ -1513,11 +1513,125 @@ def test_a_version_1_failure_is_in_the_record_when_one_is_given(
     record = StepsRecord()
 
     with pytest.raises(StepFailure) as caught:
-        asyncio.run(run_credentials(_version_1(credential), TENANT, DEPLOYMENT, record))
+        asyncio.run(run_credentials(_version_1(credential), call(), DEPLOYMENT, record))
 
     assert_failure(caught.value, "credentials", reason)
     assert entries(record) == [("credentials", "closed", reason, 1, None)]
     assert CANARY not in repr(record.entries())
+
+
+# credentials_for (spec 005)
+
+
+class _CredentialsFor:
+    """A ``credentials`` step that receives the call."""
+
+    failure_mode = "closed"
+    budget_seconds = 1.0
+
+    def __init__(self, result: object) -> None:
+        self.result = result
+        self.seen: list[tuple[CallView, DeploymentView]] = []
+
+    async def credentials_for(self, call: CallView, deployment: DeploymentView) -> object:
+        self.seen.append((call, deployment))
+        call.scope["key_scope"] = "platform"
+        return self.result
+
+
+def _taking_call(step: object) -> ReadySteps:
+    return ReadySteps(_Version1(), step, 1.0, 1.0, credentials_takes_call=True)  # type: ignore[arg-type]
+
+
+def test_credentials_for_receives_the_call_and_writes_to_its_scope() -> None:
+    step = _CredentialsFor(Secret("sk-conf-upstream-a"))
+    the_call = call()
+    record = StepsRecord()
+
+    credential = asyncio.run(run_credentials(_taking_call(step), the_call, DEPLOYMENT, record))
+
+    assert credential.reveal() == "sk-conf-upstream-a"
+    assert step.seen == [(the_call, DEPLOYMENT)]
+    assert the_call.scope["key_scope"] == "platform"
+    assert entries(record) == []
+    assert list(record.seconds()) == ["credentials"]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "details"),
+    [
+        (Refuse(403, "provider_key_missing"), None),
+        (Refuse(401, "key_revoked"), None),
+        (Refuse(429, "quota", ["RUT"]), ("RUT",)),
+    ],
+)
+def test_credentials_for_may_refuse_with_401_and_details(
+    refusal: Refuse, details: tuple[str, ...] | None
+) -> None:
+    record = StepsRecord()
+
+    with pytest.raises(StepRefused) as caught:
+        asyncio.run(
+            run_credentials(_taking_call(_CredentialsFor(refusal)), call(), DEPLOYMENT, record)
+        )
+
+    refused = caught.value
+    assert (refused.step, refused.status, refused.code, refused.details) == (
+        "credentials",
+        refusal.status,
+        refusal.code,
+        details,
+    )
+    assert refused.__context__ is None
+    assert record.entries() == (
+        StepEntry("credentials", "closed", "refused", 1, refusal.code, details),
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        (Refuse(200, "quota"), "invalid_value"),
+        (Refuse(402, "quota"), "invalid_value"),
+        (Refuse(403, CANARY), "invalid_value"),
+        (Refuse(403, "quota", (CANARY,)), "invalid_value"),
+        (Refuse(403, "quota", ("RUT", "RUT")), "invalid_value"),
+        (Secret(""), "invalid_value"),
+        (Secret(f"{CANARY} with spaces"), "invalid_value"),
+        (Pass(), "wrong_type"),
+        (CANARY, "wrong_type"),
+        (None, "wrong_type"),
+    ],
+)
+def test_credentials_for_outside_the_contract_fails_closed(result: object, reason: str) -> None:
+    record = StepsRecord()
+
+    with pytest.raises(StepFailure) as caught:
+        asyncio.run(
+            run_credentials(_taking_call(_CredentialsFor(result)), call(), DEPLOYMENT, record)
+        )
+
+    assert_failure(caught.value, "credentials", reason)
+    assert entries(record) == [("credentials", "closed", reason, 1, None)]
+    assert CANARY not in repr(record.entries())
+
+
+def test_credentials_for_refuses_without_a_record_too() -> None:
+    steps = _taking_call(_CredentialsFor(Refuse(403, "provider_key_missing")))
+
+    with pytest.raises(StepRefused) as caught:
+        asyncio.run(run_credentials(steps, call(), DEPLOYMENT))
+
+    assert (caught.value.status, caught.value.code) == (403, "provider_key_missing")
+
+
+def test_a_version_1_credentials_step_cannot_refuse() -> None:
+    record = StepsRecord()
+
+    with pytest.raises(StepFailure) as caught:
+        asyncio.run(run_credentials(_version_1(Refuse(403, "quota")), call(), DEPLOYMENT, record))
+
+    assert_failure(caught.value, "credentials", "wrong_type")
 
 
 def test_the_public_module_holds_what_a_steps_author_imports() -> None:
