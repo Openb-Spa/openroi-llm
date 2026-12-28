@@ -1,6 +1,6 @@
 # 006 — Router: retries, fallbacks and balancing: Think
 
-**Status:** Draft, for review by the General Manager. Think phase of TPEV (PAD §6). No code.
+**Status:** Reviewed by the General Manager on 2026-12-28: every open question answered, each with the recommended option (section 10). The spec is written from this analysis, and lists where it departs from it. Think phase of TPEV (PAD §6). No code.
 
 **Date:** 2026-12-27.
 
