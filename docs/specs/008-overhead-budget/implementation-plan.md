@@ -1,6 +1,6 @@
 # Implementation plan — 008 The engine's overhead budget
 
-**Status:** Approved by the General Manager on 2026-12-28, with one pull request for the four steps. No source code is written before this plan is committed (PAD §6).
+**Status:** Closed on 2026-12-28: steps 0 to 3 are done. Approved by the General Manager on 2026-12-28, with one pull request for the four steps. No source code is written before this plan is committed (PAD §6).
 
 **Date:** 2026-12-28.
 

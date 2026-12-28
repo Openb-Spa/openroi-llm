@@ -1,6 +1,6 @@
 # 008 — The engine's overhead budget
 
-**Status:** In progress since 2026-12-28, following `implementation-plan.md` (approved that day). Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7), which the approval confirms: among them, this spec is executed before spec 005's code, and CI fails only above twice the budget. Where writing the contract showed that the Think was incomplete, this spec departs from it; the section before last lists every departure.
+**Status:** Closed on 2026-12-28: implemented in steps 0 to 3 of `implementation-plan.md`, with every acceptance criterion checked. Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, taking the recommended answer to each of its seven questions (Q-1 to Q-7), which the approval confirms: among them, this spec is executed before spec 005's code, and CI fails only above twice the budget. Where writing the contract showed that the Think was incomplete, this spec departs from it; the section before last lists every departure.
 
 **Package:** `openroi-llm`, the engine: its listening socket, a measurement under `tests/overhead/`, the `engine` workflow and the docs.
 
@@ -108,14 +108,14 @@ A new ADR in `docs/Architecture.md`, numbered after the last ADR when the spec's
 
 ## Acceptance criteria
 
-- [ ] An accepted connection on `listening_socket`'s socket has `TCP_NODELAY` set, for IPv4 and IPv6, checked by accepting through asyncio as uvicorn does, outside Windows (edge cases).
-- [ ] The socket keeps `SO_REUSEADDR` outside Windows, `IPV6_V6ONLY` on IPv6 and the backlog of 2048. The start tests (port in use, exit codes) pass unchanged.
-- [ ] `python -m tests.overhead` starts the upstream and the three engines, runs the rounds, writes the report of this spec, stops every process, and exits 0, 1 or 2 as stated.
-- [ ] On the reference platform, with one step at every point, the p95 overhead is ≤ 5 ms for a plain chat call and for the first byte of a stream.
-- [ ] The `engine` workflow runs the command with `--fail-above 10` and shows the report in the job summary.
-- [ ] The ADR exists; P-8 is no longer in Architecture §5; §1 and §3 are updated; the README has its "Overhead" section with numbers from the reference platform.
-- [ ] The conformance suite passes in CI, with and without steps.
-- [ ] `ruff`, `mypy --strict` and the coverage gate pass.
+- [x] An accepted connection on `listening_socket`'s socket has `TCP_NODELAY` set, for IPv4 and IPv6, checked by accepting through asyncio as uvicorn does, outside Windows (edge cases).
+- [x] The socket keeps `SO_REUSEADDR` outside Windows, `IPV6_V6ONLY` on IPv6 and the backlog of 2048. The start tests (port in use, exit codes) pass unchanged.
+- [x] `python -m tests.overhead` starts the upstream and the three engines, runs the rounds, writes the report of this spec, stops every process, and exits 0, 1 or 2 as stated.
+- [x] On the reference platform, with one step at every point, the p95 overhead is ≤ 5 ms for a plain chat call and for the first byte of a stream.
+- [x] The `engine` workflow runs the command with `--fail-above 10` and shows the report in the job summary.
+- [x] The ADR exists; P-8 is no longer in Architecture §5; §1 and §3 are updated; the README has its "Overhead" section with numbers from the reference platform.
+- [x] The conformance suite passes in CI, with and without steps.
+- [x] `ruff`, `mypy --strict` and the coverage gate pass.
 
 ## Out of scope
 
