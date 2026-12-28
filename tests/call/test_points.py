@@ -434,7 +434,14 @@ def test_an_open_failure_lets_the_call_go_on_and_is_recorded(
     (line,) = logs.events("call")
     assert (line["failed_step"], line["step_failure"]) == (None, None)
     assert line["steps"] == [
-        {"step": f"{point}[0]", "mode": "open", "result": reason, "count": 1, "step_code": None}
+        {
+            "step": f"{point}[0]",
+            "mode": "open",
+            "result": reason,
+            "count": 1,
+            "step_code": None,
+            "step_details": None,
+        }
     ]
     assert CANARY not in logs.text()
     assert CANARY not in repr(event)

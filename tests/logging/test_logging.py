@@ -66,6 +66,7 @@ def test_a_call_line_holds_exactly_the_fields_the_spec_lists(tmp_path: Path) -> 
         "upstream_status": 200,
         "duration_ms": 2000,
         "upstream_headers_ms": 250,
+        "first_content_ms": None,
     }
     assert record["time"].endswith("Z")
     assert len(record["time"]) == len("2026-12-09T08:15:30.123Z")
@@ -98,6 +99,7 @@ def test_a_call_whose_credentials_step_failed_names_the_reason(tmp_path: Path) -
             "result": "over_budget",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         }
     ]
     assert record["step_seconds"] == {"authenticate": 0.00002, "credentials": 2.000135}
@@ -109,6 +111,34 @@ def test_a_call_whose_credentials_step_failed_names_the_reason(tmp_path: Path) -
         log_call(event, step_failure="slow")  # type: ignore[arg-type]
     with pytest.raises(LogFieldError):
         log_call({"call_id": CALL_ID})  # type: ignore[arg-type]
+
+
+def test_a_call_line_holds_the_details_and_the_first_content_as_the_event_does(
+    tmp_path: Path,
+) -> None:
+    streamed = make(first_content_at=START + timedelta(milliseconds=900))
+    refused = make(
+        outcome="error",
+        status=422,
+        error_code="step_refused",
+        stream=False,
+        upstream_attempts=0,
+        upstream_status=None,
+        upstream_headers_at=None,
+        usage=None,
+        raw_usage=None,
+        steps=(StepEntry("before_call[0]", "closed", "refused", 1, "pii", ("RUT", "EMAIL")),),
+    )
+
+    with captured_logs(tmp_path) as logs:
+        log_call(streamed)
+        log_call(refused)
+
+    first, second = logs.events("call")
+    assert (first["upstream_headers_ms"], first["first_content_ms"]) == (250, 900)
+    assert second["first_content_ms"] is None
+    assert second["steps"] == json.loads(serialize(refused, "event") or b"")["steps"]
+    assert second["steps"][0]["step_details"] == ["RUT", "EMAIL"]
 
 
 def test_a_call_line_holds_what_the_steps_did_as_the_event_does(tmp_path: Path) -> None:
@@ -153,6 +183,7 @@ def test_a_call_line_holds_what_the_steps_did_as_the_event_does(tmp_path: Path) 
             "result": "refused",
             "count": 1,
             "step_code": "quota_exceeded",
+            "step_details": None,
         }
     ]
     assert (second["status"], second["error_code"], second["failed_step"]) == (

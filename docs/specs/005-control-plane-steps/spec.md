@@ -1,6 +1,6 @@
 # 005 — Steps for a control plane
 
-**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose eight open questions the General Manager answered with the recommended option each. It is executed following `implementation-plan.md`, after spec 008 (closed on 2026-12-28), and spec 006 is executed after this spec closes. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
+**Status:** In progress since 2026-12-28, following `implementation-plan.md` (approved that day). Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose eight open questions the General Manager answered with the recommended option each. It is executed following `implementation-plan.md`, after spec 008 (closed on 2026-12-28), and spec 006 is executed after this spec closes. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the last section lists every departure.
 
 **Package:** `openroi-llm`, the engine. The conformance suite does not change.
 

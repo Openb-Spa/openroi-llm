@@ -216,6 +216,7 @@ def test_call_end_sees_what_the_steps_before_it_did() -> None:
             "result": "raised",
             "count": 1,
             "step_code": None,
+            "step_details": None,
         }
     ]
     assert seen["usage"] == {
@@ -273,7 +274,14 @@ def test_a_failure_of_call_end_is_in_the_event_and_changes_nothing_else(
     assert (seen["outcome"], seen["steps"]) == ("ok", [])
     (line,) = logs.events("call")
     assert line["steps"] == [
-        {"step": "call_end[0]", "mode": "open", "result": reason, "count": 1, "step_code": None}
+        {
+            "step": "call_end[0]",
+            "mode": "open",
+            "result": reason,
+            "count": 1,
+            "step_code": None,
+            "step_details": None,
+        }
     ]
     assert (line["failed_step"], line["step_failure"]) == (None, None)
     assert CANARY not in logs.text()

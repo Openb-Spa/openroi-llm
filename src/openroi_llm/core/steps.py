@@ -53,7 +53,9 @@ StepName = Literal["authenticate", "credentials"]
 Point = Literal["before_call", "deployment_chosen", "after_call", "stream", "call_end"]
 FailureReason = Literal["raised", "wrong_type", "invalid_value", "over_budget"]
 FailureMode = Literal["closed", "open"]
-StepResult = Literal["replaced", "refused", "raised", "wrong_type", "invalid_value", "over_budget"]
+StepResult = Literal[
+    "replaced", "refused", "answered", "raised", "wrong_type", "invalid_value", "over_budget"
+]
 """What a step did when it did not simply pass, as the call's event names it."""
 Route = Literal["chat.completions", "embeddings", "models"]
 
@@ -443,13 +445,20 @@ def ready_step(
 
 @dataclass(frozen=True, slots=True)
 class StepEntry:
-    """One line of the event's ``steps``: what one step did, and how many times."""
+    """One line of the event's ``steps``: what one step did, and how many times.
+
+    ``step_code`` and ``step_details`` are a refusal's, and ``None`` for any other result.
+    """
 
     step: str
     mode: FailureMode
     result: StepResult
     count: int
     step_code: str | None
+    step_details: tuple[str, ...] | None = None
+
+
+_EntryKey = tuple[str, FailureMode, StepResult, str | None, tuple[str, ...] | None]
 
 
 class StepsRecord:
@@ -458,19 +467,25 @@ class StepsRecord:
     One entry per step and result, in the order each first happened, with a count:
     a stream of any length adds a bounded number of entries. A step that simply
     passed leaves no entry. Nothing a step holds gets in: only its position, its
-    mode, a fixed result word, and the code of a refusal, whose shape was checked.
+    mode, a fixed result word, and the code and details of a refusal, whose shapes
+    were checked.
     """
 
     __slots__ = ("_counts", "_seconds")
 
     def __init__(self) -> None:
-        self._counts: dict[tuple[str, FailureMode, StepResult, str | None], int] = {}
+        self._counts: dict[_EntryKey, int] = {}
         self._seconds: dict[str, float] = {}
 
     def note(
-        self, step: str, mode: FailureMode, result: StepResult, step_code: str | None = None
+        self,
+        step: str,
+        mode: FailureMode,
+        result: StepResult,
+        step_code: str | None = None,
+        step_details: tuple[str, ...] | None = None,
     ) -> None:
-        key = (step, mode, result, step_code)
+        key = (step, mode, result, step_code, step_details)
         self._counts[key] = self._counts.get(key, 0) + 1
 
     def add_seconds(self, point: str, seconds: float) -> None:
@@ -478,8 +493,8 @@ class StepsRecord:
 
     def entries(self) -> tuple[StepEntry, ...]:
         return tuple(
-            StepEntry(step, mode, result, count, step_code)
-            for (step, mode, result, step_code), count in self._counts.items()
+            StepEntry(step, mode, result, count, step_code, step_details)
+            for (step, mode, result, step_code, step_details), count in self._counts.items()
         )
 
     def seconds(self) -> dict[str, float]:

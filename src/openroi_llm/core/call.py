@@ -207,6 +207,7 @@ class _State:
     upstream_attempts: int = 0
     upstream_status: int | None = None
     upstream_headers_at: datetime | None = None
+    first_content_at: datetime | None = None
     usage: UsageReading = NO_USAGE
     outcome: Outcome | None = None
 
@@ -545,6 +546,7 @@ def _event(
         upstream_attempts=state.upstream_attempts,
         upstream_status=state.upstream_status,
         upstream_headers_at=state.upstream_headers_at,
+        first_content_at=state.first_content_at,
         usage=usage.usage,
         usage_error=usage.usage_error,
         raw_usage=usage.raw_usage,

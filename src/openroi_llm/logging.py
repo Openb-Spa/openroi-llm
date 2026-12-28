@@ -1,4 +1,4 @@
-"""Metadata-only logging (specs 002 and 003, Logging, version 2; Constitution §1.8 and
+"""Metadata-only logging (specs 002, 003 and 005, Logging, version 3; Constitution §1.8 and
 §1.9).
 
 The engine logs through the functions of this module and nothing else: each one
@@ -90,7 +90,7 @@ _WORD = re.compile(r"[A-Za-z0-9_]{1,64}")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _OPEN_FLAGS: Final = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
 
-StepLine = Mapping[str, str | int | None]
+StepLine = Mapping[str, str | int | Sequence[str] | None]
 """One entry of the ``call`` line's ``steps``, as in the event."""
 FieldValue = (
     None | bool | int | str | Mapping[str, str | None] | Mapping[str, float] | Sequence[StepLine]
@@ -279,6 +279,9 @@ def log_call(event: CallEvent, *, step_failure: FailureReason | None = None) -> 
                     "result": entry.result,
                     "count": entry.count,
                     "step_code": entry.step_code,
+                    "step_details": None
+                    if entry.step_details is None
+                    else list(entry.step_details),
                 }
                 for entry in event.steps
             ],
@@ -288,6 +291,9 @@ def log_call(event: CallEvent, *, step_failure: FailureReason | None = None) -> 
             "upstream_headers_ms": None
             if event.upstream_headers_at is None
             else _milliseconds(event.started_at, event.upstream_headers_at),
+            "first_content_ms": None
+            if event.first_content_at is None
+            else _milliseconds(event.started_at, event.first_content_at),
         },
     )
 

@@ -1,5 +1,5 @@
-"""The per-call event, version 2 (specs 002 and 003; ADR-023, ADR-026), and its
-serializations.
+"""The per-call event, version 3 (specs 002, 003 and 005; ADR-023, ADR-026,
+ADR-031), and its serializations.
 
 One ``CallEvent`` per call of an authenticated tenant, built when the call ends.
 It is metadata only, and its type keeps it so: every text field is checked
@@ -17,15 +17,22 @@ response, a provider's message, a header value or an exception's text.
   point and a position, ``before_call[0]``.
 - ``steps``: what the steps did when they did not simply pass, one entry per
   step and result, with a count. Each entry is a position, a mode, a fixed
-  result word and, for a refusal, the step's code, whose shape is checked.
+  result word and, for a refusal, the step's code and its details, whose shapes
+  are checked. ``answered`` is a ``before_call`` step that answered the call
+  without the provider: such a call has no attempt and no usage.
 - ``step_seconds``: the seconds spent inside the steps of each point that ran,
   to the microsecond.
 - ``client_request_id``: the client's ``x-request-id`` as echoed, 1 to 128
   visible ASCII characters.
 - ``raw_usage``: the provider's usage block, a JSON object, copied when the
   event is built.
+- ``first_content_at``: when the first event of a stream that carries the
+  answer was sent to the client; null on a call that is not a stream, or that
+  sent none.
 - Times: aware ``datetime`` values, written in UTC, RFC 3339, with
-  milliseconds (``2026-12-09T08:15:30.123Z``), truncated, not rounded.
+  milliseconds (``2026-12-09T08:15:30.123Z``), truncated, not rounded, and in
+  the order ``started_at``, ``upstream_headers_at``, ``first_content_at``,
+  ``ended_at``.
 
 ``serialize`` writes the line of one event in a format: ``event`` is the whole
 event; ``observation-v1`` and ``observation-v2`` are the projections the
@@ -37,6 +44,7 @@ character of a value can break the line), ending in ``\\n``.
 """
 
 import copy
+import dataclasses
 import json
 import math
 import re
@@ -47,12 +55,18 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Final, Literal, Protocol
 
-from openroi_llm.core.errors import ERROR_TABLE, REFUSAL_STATUSES, ErrorCode, is_step_code
+from openroi_llm.core.errors import (
+    ERROR_TABLE,
+    REFUSAL_STATUSES,
+    ErrorCode,
+    is_step_code,
+    is_step_details,
+)
 from openroi_llm.core.steps import ALLOWED_MODES, POINTS, Route, StepEntry
 from openroi_llm.core.tenant import is_tenant_name
 from openroi_llm.usage.counters import Counters
 
-EVENT_VERSION: Final = 2
+EVENT_VERSION: Final = 3
 OBSERVATION_SCHEMA_VERSION: Final = 1
 """The schema of ``observation-v1``. ``observation-v2`` writes version 2."""
 
@@ -79,18 +93,20 @@ _POSITION = r"\[(?:0|[1-9][0-9]{0,5})\]"
 _CHAIN_STEP = re.compile(rf"({'|'.join(POINTS)}){_POSITION}")
 # What a step of each kind may have done, beyond passing.
 _RESULTS: Final[Mapping[str, frozenset[str]]] = {
-    "credentials": _FAILURE_REASONS,
-    "before_call": _FAILURE_REASONS | {"replaced", "refused"},
+    "credentials": _FAILURE_REASONS | {"refused"},
+    "before_call": _FAILURE_REASONS | {"replaced", "refused", "answered"},
     "deployment_chosen": _FAILURE_REASONS | {"refused"},
     "after_call": _FAILURE_REASONS | {"replaced", "refused"},
     "stream": _FAILURE_REASONS | {"replaced", "refused"},
     "call_end": _FAILURE_REASONS,
 }
 _TIMED: Final = frozenset({"authenticate", "credentials", *POINTS})
+# The steps that refuse before the provider is called, the only ones a 401 may come from.
+_BEFORE_THE_PROVIDER: Final = frozenset({"before_call", "deployment_chosen", "credentials"})
 
 
 class EventError(ValueError):
-    """An event that breaks the contract of version 2. The message shows no value."""
+    """An event that breaks the contract of version 3. The message shows no value."""
 
 
 def is_call_id(value: str) -> bool:
@@ -173,6 +189,7 @@ def _checked_steps(steps: object) -> tuple[StepEntry, ...]:
         raise EventError("steps must be a list of what each step did")
     modes: dict[str, str] = {}
     seen: set[tuple[str, str]] = set()
+    checked: list[StepEntry] = []
     for entry in steps:
         if type(entry) is not StepEntry:
             raise EventError("steps must be a list of what each step did")
@@ -192,10 +209,22 @@ def _checked_steps(steps: object) -> tuple[StepEntry, ...]:
                 raise EventError("a refusal in steps has the step's code")
         elif entry.step_code is not None:
             raise EventError("only a refusal in steps has a step_code")
+        details = entry.step_details
+        if type(details) is list:  # as read back from a line
+            details = tuple(details)
+            entry = dataclasses.replace(entry, step_details=details)
+        if details is not None and (entry.result != "refused" or not is_step_details(details)):
+            raise EventError(
+                "step_details are 1 to 8 distinct words of a refusal, each 1 to 32 letters, "
+                "digits and '_'"
+            )
+        if entry.result == "answered" and entry.count != 1:
+            raise EventError("a call is answered once")
         if (entry.step, entry.result) in seen:
             raise EventError("steps has one entry for each step and result")
         seen.add((entry.step, entry.result))
-    return tuple(steps)
+        checked.append(entry)
+    return tuple(checked)
 
 
 def _checked_seconds(step_seconds: object) -> Mapping[str, float]:
@@ -241,6 +270,7 @@ class CallEvent:
     usage_error: Literal["inconsistent"] | None = None
     raw_usage: Mapping[str, object] | None = field(default=None)
     upstream_headers_at: datetime | None = None
+    first_content_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if type(self.call_id) is not str or not _CALL_ID.fullmatch(self.call_id):
@@ -291,13 +321,21 @@ class CallEvent:
                 for entry in steps
             ):
                 raise EventError("the failed_step has its closed failure in steps")
-        refusals = sum(entry.result == "refused" for entry in steps)
-        if refusals > 1 or (self.error_code == "step_refused" and refusals != 1):
+        refusals = [entry for entry in steps if entry.result == "refused"]
+        if len(refusals) > 1 or (self.error_code == "step_refused" and len(refusals) != 1):
             raise EventError("a call is refused by one step, whose refusal is in steps")
         if self.error_code == "step_refused" and not (
-            self.status in REFUSAL_STATUSES or (self.status == 200 and self.stream is True)
+            self.status in REFUSAL_STATUSES
+            or self.status == 401
+            or (self.status == 200 and self.stream is True)
         ):
             raise EventError("a step_refused has the step's status, or 200 on a stream")
+        if (
+            self.error_code == "step_refused"
+            and self.status == 401
+            and _kind_of(refusals[0].step) not in _BEFORE_THE_PROVIDER
+        ):
+            raise EventError("a 401 refusal comes from a step before the provider is called")
         if self.outcome == "ok" and (self.error_code is not None or not _is_2xx(self.status)):
             raise EventError("an ok call has a status from 200 to 299 and no error_code")
         if self.outcome == "error" and (
@@ -318,6 +356,28 @@ class CallEvent:
             self.upstream_status is not None or self.upstream_headers_at is not None
         ):
             raise EventError("a call never sent upstream has no upstream status or time")
+        answered = sum(entry.result == "answered" for entry in steps)
+        if answered > 1:
+            raise EventError("a call is answered once")
+        if answered and (
+            self.upstream_attempts != 0
+            or self.usage is not None
+            or self.usage_error is not None
+            or self.raw_usage is not None
+            or self.model is None
+            or self.outcome == "upstream_stream_error"
+        ):
+            raise EventError(
+                "an answered call has a configured model, no attempt, no usage and no broken stream"
+            )
+        if (
+            self.outcome == "ok"
+            and self.route in _ROUTES_WITH_A_MODEL
+            and (self.upstream_attempts == 0) != bool(answered)
+        ):
+            raise EventError("an ok call was answered by a step or sent upstream once")
+        if self.first_content_at is not None and self.stream is not True:
+            raise EventError("only a stream has a first_content_at")
         if self.usage is not None and not isinstance(self.usage, Counters):
             raise EventError("usage must be the disjoint counters")
         if self.usage_error not in (None, "inconsistent"):
@@ -332,9 +392,12 @@ class CallEvent:
             copied = copy.deepcopy(dict(self.raw_usage))
             _check_json(copied)
             object.__setattr__(self, "raw_usage", copied)
-        times = [self.started_at, self.ended_at]
-        if self.upstream_headers_at is not None:
-            times.insert(1, self.upstream_headers_at)
+        between = (self.upstream_headers_at, self.first_content_at)
+        times = [
+            self.started_at,
+            *(moment for moment in between if moment is not None),
+            self.ended_at,
+        ]
         for moment in times:
             if not isinstance(moment, datetime):
                 raise EventError("a time of the event must be a datetime")
@@ -374,6 +437,9 @@ class CallEvent:
                     "result": entry.result,
                     "count": entry.count,
                     "step_code": entry.step_code,
+                    "step_details": None
+                    if entry.step_details is None
+                    else list(entry.step_details),
                 }
                 for entry in self.steps
             ],
@@ -387,6 +453,9 @@ class CallEvent:
             "upstream_headers_at": None
             if self.upstream_headers_at is None
             else format_time(self.upstream_headers_at),
+            "first_content_at": None
+            if self.first_content_at is None
+            else format_time(self.first_content_at),
             "ended_at": format_time(self.ended_at),
         }
 

@@ -154,7 +154,7 @@ def test_the_observation_v2_format_writes_what_the_suites_reader_takes_with_step
     ]
 
 
-def test_the_event_format_writes_version_2(tmp_path: Path) -> None:
+def test_the_event_format_writes_version_3(tmp_path: Path) -> None:
     path = tmp_path / "events.jsonl"
 
     async def main() -> None:
@@ -166,7 +166,7 @@ def test_the_event_format_writes_version_2(tmp_path: Path) -> None:
     run(main)
     (line,) = path.read_text(encoding="utf-8").splitlines()
     written = json.loads(line)
-    assert written["event_version"] == 2
+    assert written["event_version"] == 3
     assert (written["steps"], written["step_seconds"]) == ([], {"authenticate": 0.00002})
 
 

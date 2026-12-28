@@ -265,7 +265,14 @@ def test_a_failing_credentials_step_is_recorded_with_its_name(
     (line,) = logs.events("call")
     assert (line["failed_step"], line["step_failure"]) == ("credentials", reason)
     assert line["steps"] == [
-        {"step": "credentials", "mode": "closed", "result": reason, "count": 1, "step_code": None}
+        {
+            "step": "credentials",
+            "mode": "closed",
+            "result": reason,
+            "count": 1,
+            "step_code": None,
+            "step_details": None,
+        }
     ]
     assert list(line["step_seconds"]) == ["authenticate", "credentials"]
     assert CANARY not in logs.text()
@@ -284,7 +291,7 @@ def test_the_event_of_a_call_holds_the_seconds_of_authenticate_and_credentials(
 
     assert answer.status == 200
     (event,) = sink_of(running).events
-    assert event.event_version == 2
+    assert event.event_version == 3
     assert event.steps == ()
     assert list(event.step_seconds) == ["authenticate", "credentials"]
     assert all(0 <= seconds < 5 for seconds in event.step_seconds.values())
