@@ -17,7 +17,7 @@ An agent does NOT execute a spec whose status is not **Approved**. It may do Thi
 | 003 | [Extension points](003-extension-points/spec.md) | Closed |
 | 004 | [Conformance suite: verdicts that tell causes apart](004-suite-verdicts/spec.md) | Closed |
 | 005 | [Steps for a control plane](005-control-plane-steps/spec.md) | Closed |
-| 006 | [Router: retries, fallbacks and balancing](006-router/spec.md) ([Think](006-router/think.md)) | Draft |
+| 006 | [Router: retries, fallbacks and balancing](006-router/spec.md) ([Think](006-router/think.md)) | Approved |
 | 008 | [The engine's overhead budget](008-overhead-budget/spec.md) ([Think](008-overhead-budget/think.md)) | Closed |
 
 The first one is the conformance suite and wire recordings (Architecture, ADR-006).

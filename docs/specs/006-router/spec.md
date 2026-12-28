@@ -1,6 +1,6 @@
 # 006 — Router: retries, fallbacks and balancing
 
-**Status:** Draft, for review and approval by the General Manager. Written on 2026-12-28 from the Think in `think.md`, whose thirteen open questions the General Manager answered that day with the recommended option each. It is executed after spec 005 closes (the order given on 2026-12-27), and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before last lists every departure.
+**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose thirteen open questions the General Manager answered with the recommended option each. It is executed after spec 005 closes (the order given on 2026-12-27), following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before last lists every departure.
 
 **Packages:** `openroi-llm`, the engine, for the router, its configuration, the error table and the event; and `openroi-llm-conformance`, the suite, for one new case (ISO-9) and the engine's run with a router configuration.
 
