@@ -72,6 +72,8 @@ One versioned event per call, sent to a destination the operator configures. Met
 
 **Version 2** of the event and of the log (ADR-026, spec 003) is what the engine writes. Built after `call_end` has run, it adds `steps` (one counted entry per step and result that did not simply pass), `step_seconds` (the seconds spent in the steps of each point) and a widened `failed_step` (`credentials`, or `point[position]`). The sink writes `event` (version 2), `observation-v2` (with `step_failures`, for ERR-6) or `observation-v1` (unchanged).
 
+Version 3 of the event and of the log (ADR-031, spec 005) adds `answered`, `step_details` and `first_content_at`. It is decided and not built yet: the engine writes version 2.
+
 ### 2.5 Configuration
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
@@ -151,6 +153,15 @@ The engine's overhead budget is ADR-029: p95 ≤ 5 ms added to a non-streaming c
   - **Refusals.** A step may refuse with 401 at `before_call`, `deployment_chosen` and `credentials_for`, where the provider has not been called; elsewhere a 401 is `invalid_value`. `Refuse` takes up to 8 distinct details, each 1 to 32 letters, digits and `_`, starting with a letter. The client gets them as `error.step_details`, and `error.code` stays `step_refused`. They are meant as codes from a closed list of the operator's, never text.
 
   Alternatives considered: every `x-` header exposed to the steps, or metadata in the body, which OpenAI clients cannot always add; a version 3 signature of `credentials`, which breaks every operator's step; 401 at every point; and no details. Decided in spec 005 (Q-1 to Q-5, Q-7).
+- **ADR-031 [2026-12-28] Per-call event, version 3, with the log.** The event records what spec 005's steps can do. It follows ADR-026, which is not edited.
+  - **`answered`,** a result of a `before_call` step, at most once per call. An answered call has `upstream_attempts` 0, no upstream status or time, and no usage, so that it is never counted as a provider's call. A call of `chat.completions` or `embeddings` with outcome `ok` has either an `answered` entry and 0 attempts, or 1 attempt.
+  - **`step_details`** in every entry of `steps`: the details of a refusal, or null. A `credentials` entry may now be `refused`, and a 401 refusal comes only from `before_call`, `deployment_chosen` or `credentials`.
+  - **`first_content_at`:** the time the engine sent the client the first event of a stream that carries the answer, after the `stream` steps; null otherwise. Reason: on a reasoning model the provider's headers come seconds before its first token, so `upstream_headers_at` does not say when the client began to read. Measured by the engine, every operator gets the same figure.
+  - **Why a new version.** A strict reader of version 2 refuses the new fields and the new result. The engine writes version 3 only.
+  - **The log's version 3** carries the same facts in the `call` line: `step_details` in its entries and `first_content_ms`.
+  - **The observation schema stays at version 2.** `observation-v1` and `observation-v2` write what they wrote: an answered call is a record with 0 attempts and no usage, which they already allow. The conformance suite does not change.
+
+  All of it stays metadata only (Constitution §1.8): details have a fixed shape, and no header value is recorded. Alternative considered: `first_content_at` as the time the event arrived from the provider, which leaves out the time the `stream` steps add before the client sees it. Decided in spec 005 (Q-3, Q-5 to Q-7).
 
 ## 5. Pending decisions
 
