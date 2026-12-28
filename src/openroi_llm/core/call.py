@@ -1,5 +1,5 @@
-"""The call (specs 002 and 003): one async function from a client's request to its
-answer and its event.
+"""The call (specs 002, 003 and 005): one async function from a client's request to
+its answer and its event.
 
 ``handle_call`` takes a request that no transport has interpreted (method, path,
 headers, a body it reads itself, and an event set when the client goes away)
@@ -25,6 +25,11 @@ body passed, and destinations still come from the configuration only
 ``after_call`` steps after its usage is read, so no step changes what the event
 records. On a stream, the ``stream`` steps see each content event as it
 arrives, and what they add at its end goes before the usage and ``[DONE]``.
+
+A ``before_call`` step may answer the call itself (spec 005): then neither the
+deployment's steps, nor ``credentials``, nor the provider run. The answer goes
+through ``after_call``, or ``stream`` and ``stream_end``, as a provider's would,
+and the call has no attempt and no usage.
 
 The end of a call (its ``call_end`` steps, then its event and its log line)
 runs in a task the engine owns, started once the answer has ended or been
@@ -62,13 +67,16 @@ from openroi_llm.core.event import (
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
     Accept,
+    AnswerChecks,
     CallView,
     DeploymentView,
     FailureReason,
     ReadyChains,
+    ReadyStep,
     ReadySteps,
     Route,
     Scope,
+    StepAnswered,
     StepFailure,
     StepRefused,
     StepsRecord,
@@ -106,6 +114,8 @@ from openroi_llm.usage.sse import (
 CALL_ID_HEADER: Final = "x-openroi-llm-call-id"
 REQUEST_ID_HEADER: Final = "x-request-id"
 JSON_TYPE: Final = "application/json"
+EVENT_STREAM_TYPE: Final = "text/event-stream"
+_DONE_EVENT: Final = b"data: [DONE]\n\n"
 ERROR_BODY_READ_BYTES: Final = 65_536
 """How much of a provider's error body is read, for its ``code`` and ``type``."""
 
@@ -652,7 +662,12 @@ async def _serve(
     chains = engine.chains
     try:
         body, _ = await run_before_call(
-            chains.before_call, view, body, state.steps, _accept_request(engine, model, stream)
+            chains.before_call,
+            view,
+            body,
+            state.steps,
+            _accept_request(engine, model, stream),
+            _answer_checks(engine),
         )
         # The model is the one of the body the chain leaves: a step may map a name of
         # its own to a configured model.
@@ -667,6 +682,11 @@ async def _serve(
             chains.deployment_chosen, view, upstream.deployment, state.steps
         )
         credential = await run_credentials(engine.steps, view, upstream.deployment, state.steps)
+    except StepAnswered as answered:
+        state.upstream = engine.deployments[answered.model]
+        state.model = answered.model
+        await _send_answer(engine, answer, state, answered, view)
+        return
     except StepRefused as refusal:
         await answer.error(step_refused(refusal.status, refusal.code, refusal.details))
         return
@@ -713,6 +733,103 @@ async def _serve(
             await _relay_stream(engine, answer, state, endpoint, response, wants_usage, view)
         else:
             await _relay_body(engine, answer, state, endpoint, response, view)
+
+
+def _answer_checks(engine: Engine) -> AnswerChecks:
+    """The checks on an answer a ``before_call`` step returned (spec 005): a plain
+    one is at most ``limits.max_body_bytes`` written out, an event is what a
+    ``stream`` step may return, and the model is configured."""
+
+    def body(answered: dict[str, object]) -> bool:
+        written = _written(answered)
+        return written is not None and len(written) <= engine.max_body_bytes
+
+    return AnswerChecks(
+        body=body,
+        event=_accept_event(engine.max_event_bytes),
+        model=engine.deployments.__contains__,
+    )
+
+
+async def _send_answer(
+    engine: Engine, answer: _Answer, state: _State, answered: StepAnswered, view: CallView
+) -> None:
+    """The answer a ``before_call`` step gave, through the steps a provider's answer
+    goes through. The provider is not called, and no usage is read."""
+    if answered.events is not None:
+        await _send_answered_stream(engine, answer, state, answered.events, view)
+        return
+    assert answered.body is not None, "a plain answer has a body"
+    body = answered.body
+    if engine.chains.after_call:
+        try:
+            body, _ = await run_after_call(
+                engine.chains.after_call, view, body, None, state.steps, _accept_answer
+            )
+        except StepRefused as refusal:
+            await answer.error(step_refused(refusal.status, refusal.code, refusal.details))
+            return
+        except StepFailure as error:
+            state.failed_step = error.step
+            state.step_failure = error.reason
+            await answer.error(engine_error("step_failed"))
+            return
+    written = _written(body)
+    assert written is not None, "an answer was checked when it was returned"
+    state.outcome = "ok"
+    await answer.plain(200, written, ("content-type", JSON_TYPE))
+
+
+async def _send_answered_stream(
+    engine: Engine,
+    answer: _Answer,
+    state: _State,
+    events: Sequence[dict[str, object]],
+    view: CallView,
+) -> None:
+    """A streamed answer a ``before_call`` step gave: each event through the
+    ``stream`` steps, then their end, then ``[DONE]``. No usage is added."""
+    steps = engine.chains.stream
+    accept = _accept_event(engine.max_event_bytes)
+    await answer.start(200, ("content-type", EVENT_STREAM_TYPE))
+    error: EngineError | None = None
+    try:
+        for event in events:
+            replaced = (
+                await run_stream_event(steps, view, event, state.steps, accept) if steps else None
+            )
+            for sent in [event] if replaced is None else replaced:
+                await answer.send(_as_event(sent))
+        await _send_stream_end(answer, view, state.steps, steps, accept, ())
+    except StepRefused as refusal:
+        error = step_refused(refusal.status, refusal.code, refusal.details)
+    except StepFailure as failure:
+        state.failed_step = failure.step
+        state.step_failure = failure.reason
+        error = engine_error("step_failed")
+    if error is not None:  # a step ended the stream: what it or another held is never sent
+        state.error_code = error
+        state.outcome = "error"
+        await answer.end(error.stream_event())
+        return
+    state.outcome = "ok"
+    await answer.end(_DONE_EVENT)
+
+
+async def _send_stream_end(
+    answer: _Answer,
+    view: CallView,
+    record: StepsRecord,
+    steps: Sequence[ReadyStep],
+    accept: Accept,
+    kept_usage: Sequence[bytes],
+) -> None:
+    """The end of a stream, before ``[DONE]``: what ``stream_end`` returns, then the
+    usage kept for the end. A provider's stream and an answered one share it."""
+    for added in await run_stream_end(steps, view, record, accept):
+        await answer.send(_as_event(added))
+    for kept in kept_usage:
+        await answer.send(kept)
 
 
 def _answered_unusable(state: _State, status: int) -> EngineError:
@@ -853,10 +970,7 @@ async def _relay_stream(
     await answer.start(200, *([] if content_type is None else [("content-type", content_type)]))
 
     async def end_with_steps() -> None:
-        for added in await run_stream_end(steps, view, state.steps, accept):
-            await answer.send(_as_event(added))
-        for kept in kept_usage:
-            await answer.send(kept)
+        await _send_stream_end(answer, view, state.steps, steps, accept, kept_usage)
 
     async def relay(event: bytes) -> EventInfo | None:
         """Relay ``event``. A provider's error event is returned: the stream ends with it."""

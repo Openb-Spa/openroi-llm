@@ -93,7 +93,7 @@ A step is code of yours that the engine runs at one point of every call: to refu
 
 | Point | Method | When it runs | What it may return |
 |---|---|---|---|
-| `before_call` | `before_call(call, body)` | After the client's body is checked, before the model is resolved | `Pass`, `Replace(body)`, `Refuse` |
+| `before_call` | `before_call(call, body)` | After the client's body is checked, before the model is resolved | `Pass`, `Replace(body)`, `Refuse`, `Answer(body)`, `AnswerEvents(events)` |
 | `deployment_chosen` | `deployment_chosen(call, deployment)` | Once the deployment is known, before the provider is called | `Pass`, `Refuse` |
 | `after_call` | `after_call(call, body, usage)` | On a provider's plain answer, before the client gets it | `Pass`, `Replace(body)`, `Refuse` |
 | `stream` | `stream(call, event)` and `stream_end(call)` | On each content event of a streamed answer, then once at its end | `Pass`, `ReplaceEvents(events)`, `Refuse` |
@@ -148,6 +148,7 @@ openroi_llm:
 - **What a step returns.**
   - `Pass()` changes nothing.
   - `Replace(body)` puts another JSON object in place of the body. A body replaced before the call passes the checks the client's body passed: no credential, no destination, the same `stream`, a configured `model`, and the size limit.
+  - `Answer(body)` and `AnswerEvents(events)`, from `before_call` only, answer the call without the provider: `Answer` on a plain call, with 200 and the JSON object as the body; `AnswerEvents` on a stream, with 200, each object as an event, then `[DONE]`. The steps after the answering one, `deployment_chosen`, `credentials` and the provider do not run. The answer goes through `after_call` (whose `usage` is `None`), or `stream` and `stream_end`, as a provider's would, so masking restores a cached answer too; then `call_end` runs. The call's event says `answered`, with no attempt and no usage: the engine counts nothing for an answer, and adds no usage event to an answered stream. An answer of the wrong kind for the call, larger than `limits.max_body_bytes` (or, for an event, 1 MiB), shaped as an error, or for a model that is not configured is a failure of the step.
   - `ReplaceEvents(events)` puts zero or more JSON objects in place of a stream event. With none, the step holds the event back, and may release its content later, from `stream_end`.
   - `Refuse(status, code, details=())` ends the call with `step_refused`, the status (400, 401, 403, 404, 409, 413, 422, 429 or 503) and your own code, a short lowercase word, under `error.step_code`. On a stream that has started, it is an error event.
     - **401** is allowed at `before_call`, `deployment_chosen` and `credentials_for` only, before the provider is called: for a client credential your control plane knows and refuses, such as a revoked key. After the provider has been called, a 401 would misstate what happened, so it is a failure of the step. A credential no step knows is still 401 `unauthenticated`, with no event; a 401 `step_refused` has an event and your code.
@@ -163,6 +164,46 @@ openroi_llm:
 - **State per tenant.** One object serves every tenant and every call at once. Keep what you count per `call.tenant.tenant`, as the example does, and keep what belongs to one call in its scope, never on the object.
 - **Blocking work.** The methods are `async` and run on the engine's event loop. Reading a file, a slow computation or a blocking network client stops every call while it runs: move it to a thread with `asyncio.to_thread`, or use an async client.
 - **The upstream credential, with the call.** `openroi_llm.steps.credentials` may name a step of your own that gives the provider's key. It may define `credentials(tenant, deployment)`, as in version 1, or instead `credentials_for(call, deployment)`, which receives the call with its scope, so it can record which key it chose for `call_end`, and may return `Refuse(...)` instead of a `Secret`, for example 403 when the tenant has no key for that provider. A step defines one of the two methods, never both, or the engine does not start. It is closed only, and the event names it `credentials`. The built-in step uses `credentials_for`.
+- **A cache keeps its answers by tenant.** One step object serves every tenant. A step that answers from what it kept must put the tenant in its key, or one tenant gets another's answer: the engine cannot see inside the step to check it. This one keeps plain answers:
+
+```python
+"""acme_steps/cache.py: an exact cache of plain answers, kept per tenant in memory."""
+
+import hashlib
+import json
+
+from openroi_llm.steps import Answer, CallView, Counters, Pass
+
+
+class ExactCache:
+    failure_mode = "open"  # a failure lets the call go on to the provider
+    budget_seconds = 0.05
+
+    def __init__(self) -> None:
+        self.answers: dict[tuple[str, str], dict[str, object]] = {}
+
+    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass | Answer:
+        if call.stream:
+            return Pass()
+        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        key = (call.tenant.tenant, digest)  # the tenant is part of the key
+        if key in self.answers:
+            return Answer(self.answers[key])
+        call.scope["cache_key"] = key
+        return Pass()
+
+    async def after_call(
+        self, call: CallView, body: dict[str, object], usage: Counters | None
+    ) -> Pass:
+        key = call.scope.get("cache_key")  # set only when the provider was called
+        if isinstance(key, tuple):
+            self.answers[key] = body
+        return Pass()
+
+
+cache = ExactCache()
+```
+
 - **Plain answers and streams.** A plain answer goes through `after_call` and a streamed one through `stream`. A step that must see every answer needs both: configure them together.
 - **What a step can see.** A step sees the content of the call. The engine still writes metadata only. Of what a step does, the event holds its position, its mode, a result word and, for a refusal, the status and the code. Nothing a step raises or keeps in the scope reaches the log or the events.
 
@@ -188,7 +229,7 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
   - Each event is one JSON line in `events.path`. It holds the tenant, the model, the outcome, the status, the provider's usage block exactly as received, and disjoint counters (`input`, `cache_read`, `cache_write`, `output`, `reasoning`).
   - It is metadata only: no prompt, no response, no provider message, no credential.
   - It also holds what the steps did when they did not simply pass (`steps`) and the seconds spent inside them (`step_seconds`).
-  - The event is version 3 (spec 005). Version 2 readers must be updated: each entry of `steps` gains `step_details` (the details of a refusal, else null), a `before_call` step may have `answered` the call itself (then the call has no attempt and no usage), and `first_content_at` is the time the first event of a stream that carries the answer was sent to the client (null otherwise). The log's `call` line follows it, with `first_content_ms`. The steps cannot answer yet, and the first content is not measured yet: those fields are written empty.
+  - The event is version 3 (spec 005). Version 2 readers must be updated: each entry of `steps` gains `step_details` (the details of a refusal, else null), a `before_call` step may have `answered` the call itself (then the call has no attempt and no usage), and `first_content_at` is the time the first event of a stream that carries the answer was sent to the client (null otherwise). The log's `call` line follows it, with `first_content_ms`. The first content is not measured yet: that field is written null.
   - `format: observation-v2` writes the projection that the conformance suite reads instead, with the steps that failed. `format: observation-v1` writes the projection of before, without them.
 - **A log of JSON lines,** metadata only, at any level. It holds one line per call, the start and stop of the engine, and its errors. Third-party records are written without their message.
 

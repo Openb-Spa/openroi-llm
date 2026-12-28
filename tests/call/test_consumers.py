@@ -91,7 +91,7 @@ class Masking:
 
 def _masking() -> Any:
     step = Masking()
-    return chains(before_call=[step], after_call=[step], stream=[step])  # type: ignore[list-item]
+    return chains(before_call=[step], after_call=[step], stream=[step])
 
 
 def _delta(text: str) -> bytes:

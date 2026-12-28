@@ -204,6 +204,24 @@ class Refuse:
     details: Sequence[str] = field(default=(), repr=False)
 
 
+@final
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """``before_call`` only, on a call that is not a stream: this JSON object is the
+    answer, sent with 200. The provider is not called (spec 005)."""
+
+    body: dict[str, object] = field(repr=False)
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class AnswerEvents:
+    """``before_call`` only, on a stream: these JSON objects, zero or more, are the
+    stream's events, then ``[DONE]``. The provider is not called (spec 005)."""
+
+    events: Sequence[dict[str, object]] = field(repr=False)
+
+
 class AuthenticateStep(Protocol):
     """Turns a client credential into the tenant's context, or ``None`` to refuse."""
 
@@ -257,7 +275,7 @@ class BeforeCallStep(Protocol):
 
     async def before_call(
         self, call: CallView, body: dict[str, object]
-    ) -> Pass | Replace | Refuse: ...
+    ) -> Pass | Replace | Refuse | Answer | AnswerEvents: ...
 
 
 class DeploymentChosenStep(Protocol):
@@ -344,6 +362,29 @@ class StepRefused(Exception):  # noqa: N818 - the spec's own word: a step refuse
         self.status = status
         self.code = code
         self.details = details
+
+
+class StepAnswered(Exception):  # noqa: N818 - the spec's own word: a step answered
+    """A ``before_call`` step answered the call: the provider is not called.
+
+    ``body`` is the plain answer, or ``events`` the stream's events, both checked
+    and copied. ``model`` is the configured model of the body the chain left
+    before the answering step.
+    """
+
+    def __init__(
+        self,
+        step: str,
+        model: str,
+        *,
+        body: dict[str, object] | None = None,
+        events: list[dict[str, object]] | None = None,
+    ) -> None:
+        super().__init__(f"the step {step} answered the call")
+        self.step = step
+        self.model = model
+        self.body = body
+        self.events = events
 
 
 class StepContractError(Exception):
@@ -858,6 +899,46 @@ async def _call(
     return result, True
 
 
+@dataclass(frozen=True, slots=True)
+class AnswerChecks:
+    """The checks on an answer a ``before_call`` step returned (spec 005).
+
+    ``body`` checks a plain answer, ``event`` each event of a streamed one, and
+    ``model`` the model of the body the chain left: it must be configured. Any
+    ``False`` is ``invalid_value``.
+    """
+
+    body: Accept = accept_any
+    event: Accept = accept_any
+    model: Callable[[str], bool] = lambda _: True
+
+
+def _answered(
+    ready: ReadyStep,
+    record: StepsRecord,
+    call: CallView,
+    current: dict[str, object],
+    result: object,
+    checks: AnswerChecks,
+) -> None:
+    """End the chain with the step's answer. One outside the contract is a failure."""
+    model = current.get("model")
+    body: dict[str, object] | None = None
+    events: list[dict[str, object]] | None = None
+    if type(result) is Answer and not call.stream:
+        body = _object_or_none(result.body)
+        valid = body is not None and checks.body(body)
+    elif type(result) is AnswerEvents and call.stream:
+        events = _events_or_none(result.events, checks.event)
+        valid = events is not None
+    else:  # the other one, for this call
+        valid = False
+    if valid and type(model) is str and checks.model(model):
+        record.note(ready.label, ready.mode, "answered")
+        raise StepAnswered(ready.label, model, body=body, events=events)
+    _failed(ready, record, "invalid_value")
+
+
 async def _run_body_chain(
     steps: Sequence[ReadyStep],
     record: StepsRecord,
@@ -866,6 +947,7 @@ async def _run_body_chain(
     method: str,
     call: CallView,
     *extra: object,
+    answers: AnswerChecks | None = None,
 ) -> tuple[dict[str, object], bool]:
     current, replaced = body, False
     for ready in steps:
@@ -874,6 +956,8 @@ async def _run_body_chain(
             continue
         if type(result) is Refuse:
             _refused(ready, record, result)
+        elif answers is not None and type(result) in (Answer, AnswerEvents):
+            _answered(ready, record, call, current, result, answers)
         elif type(result) is Replace:
             new = _object_or_none(result.body)
             if new is None or not accept(new):
@@ -892,15 +976,19 @@ async def run_before_call(
     body: dict[str, object],
     record: StepsRecord,
     accept: Accept = accept_any,
+    answers: AnswerChecks | None = None,
 ) -> tuple[dict[str, object], bool]:
     """Run the ``before_call`` chain on the client's body.
 
     Returns the body the chain leaves and whether a step replaced it. Each step
     receives a copy of what the one before it left. ``accept`` checks a replaced
-    body after the step that returned it. Raises ``StepRefused`` or, for a closed
-    failure, ``StepFailure``: the steps after it do not run.
+    body after the step that returned it, and ``answers`` an answer (spec 005).
+    Raises ``StepAnswered``, ``StepRefused`` or, for a closed failure,
+    ``StepFailure``: the steps after it do not run.
     """
-    return await _run_body_chain(steps, record, body, accept, "before_call", call)
+    return await _run_body_chain(
+        steps, record, body, accept, "before_call", call, answers=answers or AnswerChecks()
+    )
 
 
 async def run_after_call(
