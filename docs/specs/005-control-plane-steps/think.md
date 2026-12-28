@@ -1,6 +1,6 @@
 # 005 — Steps for a control plane: Think
 
-**Status:** Draft, for review by the General Manager. Think phase of TPEV (PAD §6). No code.
+**Status:** Reviewed by the General Manager on 2026-12-28: every open question answered, each with the recommended option (section 10). The spec is written from this analysis, and lists where it departs from it. Think phase of TPEV (PAD §6). No code.
 
 **Date:** 2026-12-27.
 
@@ -193,6 +193,8 @@ None new.
 - OpenROI's migration itself: its own spec, in its own repository.
 
 ## 10. Open questions for the General Manager
+
+Answered on 2026-12-28: the recommended option for each of the eight.
 
 - **[Q-1] Client headers.** An operator allowlist in the configuration, values exposed read-only to steps and never written by the engine (recommended); or every `x-` header exposed; or no headers, with metadata in the body?
 - **[Q-2] `authenticate` and headers.** Leave `authenticate` as it is, headers from `before_call` on (recommended); or add an optional `authenticate_request(credential, route, headers)`?
