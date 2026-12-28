@@ -82,6 +82,7 @@ def engine(
     max_body_bytes: int = 65_536,
     max_event_bytes: int = 1_048_576,
     chains: ReadyChains | None = None,
+    client_headers: tuple[str, ...] = (),
 ) -> Engine:
     return Engine(
         steps=steps or ready_steps(),
@@ -91,6 +92,7 @@ def engine(
         max_body_bytes=max_body_bytes,
         max_event_bytes=max_event_bytes,
         chains=chains or ReadyChains(),
+        client_headers=client_headers,
     )
 
 

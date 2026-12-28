@@ -32,4 +32,19 @@ class _Gate:
         self.ended.append((call.tenant.tenant, event["status"]))
 
 
+class _Headers:
+    """Keeps the client headers each call's ``before_call`` saw (spec 005)."""
+
+    failure_mode = "open"
+    budget_seconds = 1.0
+
+    def __init__(self) -> None:
+        self.seen: list[dict[str, str]] = []
+
+    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass:
+        self.seen.append(dict(call.headers))
+        return Pass()
+
+
 GATE = _Gate()
+HEADERS = _Headers()

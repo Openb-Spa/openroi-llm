@@ -147,6 +147,7 @@ def engine_of(
         sink=sink,
         max_body_bytes=config.limits.max_body_bytes,
         chains=chains or ReadyChains(),
+        client_headers=config.client_headers,
     )
 
 

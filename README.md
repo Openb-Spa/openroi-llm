@@ -205,7 +205,8 @@ cache = ExactCache()
 ```
 
 - **Plain answers and streams.** A plain answer goes through `after_call` and a streamed one through `stream`. A step that must see every answer needs both: configure them together.
-- **What a step can see.** A step sees the content of the call. The engine still writes metadata only. Of what a step does, the event holds its position, its mode, a result word and, for a refusal, the status and the code. Nothing a step raises or keeps in the scope reaches the log or the events.
+- **Client headers.** A step sees no request header unless you list it under `openroi_llm.client_headers`, a list of up to 32 lowercase names such as `[x-use-case, x-end-user]`. Then `call.headers` is a read-only mapping from each listed name to its value, for every step that receives `call`, from `before_call` to `call_end`. A header the client sent more than once, empty, longer than 256 characters or with a character outside printable ASCII is left out, never cut. The engine owns `authorization`, `cookie`, `proxy-authorization`, `x-request-id` and every name that begins with `x-openroi-llm-`: listing one stops the start. A value may hold whatever the client put in it, so the engine treats it as content: it never writes it to the event, the log or an error, and never forwards it to the provider. What your step does with it is yours.
+- **What a step can see.** A step sees the content of the call. The engine still writes metadata only. Of what a step does, the event holds its position, its mode, a result word and, for a refusal, the status, the code and the details. Nothing a step raises or keeps in the scope, and no header value, reaches the log or the events.
 
 The tests in `tests/test_readme.py` load this configuration and run this step in a call. The contract, point by point, is [spec 003](docs/specs/003-extension-points/spec.md).
 
