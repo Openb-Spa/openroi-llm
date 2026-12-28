@@ -241,6 +241,7 @@ def test_an_error_outside_the_table_cannot_be_built(
     ("status", "retryable"),
     [
         (400, False),
+        (401, False),
         (403, False),
         (404, False),
         (409, False),
@@ -276,7 +277,48 @@ def test_the_table_gives_a_refusal_no_status_of_its_own() -> None:
         engine_error("step_refused")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("status", [200, 401, 402, 500, 502, 504, 0, -429, 4290])
+def test_a_refusal_carries_its_details_in_the_body_and_the_stream_event() -> None:
+    error = step_refused(422, "pii_blocked", ("RUT", "EMAIL"))
+
+    expected = {
+        "error": {
+            "message": "A step of the engine refused the call.",
+            "type": "refused_error",
+            "code": "step_refused",
+            "retryable": False,
+            "step_code": "pii_blocked",
+            "step_details": ["RUT", "EMAIL"],
+        }
+    }
+    assert json.loads(error.json_bytes()) == expected
+    assert error.stream_event() == b"data: " + error.json_bytes() + b"\n\n"
+    assert "step_details" not in step_refused(422, "pii_blocked").body()["error"]
+    assert "step_details" not in step_refused(422, "pii_blocked", None).body()["error"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"code": "step_failed", "step_details": ("RUT",)}, "of a step's refusal"),
+        ({"step_details": ()}, "1 to 8 distinct words"),
+        ({"step_details": ("RUT", "RUT")}, "1 to 8 distinct words"),
+        ({"step_details": ("two words",)}, "1 to 8 distinct words"),
+        ({"step_details": ["RUT"]}, "1 to 8 distinct words"),
+        ({"step_details": tuple(f"c{n}" for n in range(9))}, "1 to 8 distinct words"),
+    ],
+)
+def test_details_outside_the_contract_cannot_be_built(
+    changes: dict[str, object], message: str
+) -> None:
+    fields: dict[str, object] = {"code": "step_refused", "step_status": 422, "step_code": "pii"}
+    if changes.get("code") == "step_failed":
+        fields = {}
+    fields.update(changes)
+    with pytest.raises(ValueError, match=message):
+        EngineError(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("status", [200, 402, 500, 502, 504, 0, -429, 4290])
 def test_a_refusal_with_another_status_cannot_be_built(status: int) -> None:
     with pytest.raises(ValueError, match="a step refuses with"):
         step_refused(status, "quota")

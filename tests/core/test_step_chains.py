@@ -747,7 +747,7 @@ def test_a_refusal_ends_the_call_with_the_steps_status_and_code(
     ("status", "code"),
     [
         (200, "quota"),
-        (401, "quota"),
+        (402, "quota"),
         (500, "quota"),
         (502, "quota"),
         (429.0, "quota"),
@@ -784,6 +784,110 @@ def test_a_refusal_outside_the_contract_is_invalid_value(
         assert run(point, method, steps, record) == UNCHANGED[point, method]
     assert entries(record) == [(f"{point}[0]", mode, "invalid_value", 1, None)]
     assert CANARY not in repr(record.entries())
+
+
+# Refusals of spec 005: 401 before the provider, and details
+
+
+@pytest.mark.parametrize(("point", "method"), GUARDS)
+@pytest.mark.parametrize("mode", ["closed", "open"])
+def test_a_401_refusal_is_allowed_only_before_the_provider_is_called(
+    point: Point, method: str, mode: str
+) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(401, "key_revoked")
+
+    record = StepsRecord()
+    steps = chain(point, doing(method, refuse, mode))
+
+    if point in ("before_call", "deployment_chosen"):
+        with pytest.raises(StepRefused) as refused:
+            run(point, method, steps, record)
+        assert (refused.value.status, refused.value.code) == (401, "key_revoked")
+        assert entries(record) == [(f"{point}[0]", mode, "refused", 1, "key_revoked")]
+    elif mode == "closed":
+        with pytest.raises(StepFailure) as caught:
+            run(point, method, steps, record)
+        assert_failure(caught.value, f"{point}[0]", "invalid_value")
+    else:
+        assert run(point, method, steps, record) == UNCHANGED[point, method]
+        assert entries(record) == [(f"{point}[0]", "open", "invalid_value", 1, None)]
+
+
+@pytest.mark.parametrize(("point", "method"), GUARDS)
+@pytest.mark.parametrize(
+    ("details", "kept"),
+    [
+        ((), None),
+        ([], None),
+        (("RUT",), ("RUT",)),
+        (["RUT", "EMAIL"], ("RUT", "EMAIL")),
+        (tuple(f"Code_{n}" for n in range(8)), tuple(f"Code_{n}" for n in range(8))),
+        (("a" * 32,), ("a" * 32,)),
+    ],
+    ids=repr,
+)
+def test_a_refusal_carries_its_details_in_order(
+    point: Point, method: str, details: object, kept: tuple[str, ...] | None
+) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(422, "pii_blocked", details)  # type: ignore[arg-type]
+
+    record = StepsRecord()
+
+    with pytest.raises(StepRefused) as caught:
+        run(point, method, chain(point, doing(method, refuse)), record)
+
+    assert caught.value.details == kept
+    (entry,) = record.entries()
+    assert (entry.result, entry.step_code, entry.step_details) == ("refused", "pii_blocked", kept)
+
+
+@pytest.mark.parametrize(("point", "method"), GUARDS)
+@pytest.mark.parametrize("mode", ["closed", "open"])
+@pytest.mark.parametrize(
+    "details",
+    [
+        ("RUT", "RUT"),
+        tuple(f"code_{n}" for n in range(9)),
+        ("two words",),
+        (f"see {CANARY}",),
+        ("1st",),
+        ("_rut",),
+        ("a" * 33,),
+        ("rút",),
+        ("",),
+        ("RUT", 7),
+        "RUT",
+        {"RUT"},
+        None,
+        (CANARY,),
+    ],
+    ids=repr,
+)
+def test_a_refusal_with_details_outside_their_shape_is_invalid_value(
+    point: Point, method: str, mode: str, details: object
+) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(422, "pii_blocked", details)  # type: ignore[arg-type]
+
+    record = StepsRecord()
+    steps = chain(point, doing(method, refuse, mode))
+
+    if mode == "closed":
+        with pytest.raises(StepFailure) as caught:
+            run(point, method, steps, record)
+        assert_failure(caught.value, f"{point}[0]", "invalid_value")
+    else:
+        assert run(point, method, steps, record) == UNCHANGED[point, method]
+    assert entries(record) == [(f"{point}[0]", mode, "invalid_value", 1, None)]
+    assert CANARY not in repr(record.entries())
+
+
+def test_a_refusal_shows_neither_its_code_nor_its_details() -> None:
+    refusal = Refuse(422, "pii_blocked", (CANARY,))
+    assert CANARY not in repr(refusal)
+    assert "pii_blocked" not in repr(refusal)
 
 
 # Every failure reason, at each point, in each mode

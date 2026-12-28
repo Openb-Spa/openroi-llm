@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Literal, NoReturn, Protocol, cast, final
 
-from openroi_llm.core.errors import is_refusal_status, is_step_code
+from openroi_llm.core.errors import is_refusal_status, is_step_code, is_step_details
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.tenant import TenantContext
 from openroi_llm.usage.counters import Counters
@@ -186,15 +186,20 @@ class ReplaceEvents:
 @final
 @dataclass(frozen=True, slots=True)
 class Refuse:
-    """The call ends with ``step_refused``, this status and this code.
+    """The call ends with ``step_refused``, this status, this code and these details.
 
-    The status is 400, 403, 404, 409, 413, 422, 429 or 503. The code is 1 to 48
-    lowercase letters, digits and ``_``, starting with a letter. Anything else is
-    a failure of the step, ``invalid_value``.
+    The status is 400, 401, 403, 404, 409, 413, 422, 429 or 503; 401 only before
+    the provider is called: at ``before_call``, ``deployment_chosen`` and
+    ``credentials_for``. The code is 1 to 48 lowercase letters, digits and ``_``,
+    starting with a letter. The details, a list or tuple, are 0 to 8 distinct
+    words of 1 to 32 letters, digits and ``_``, starting with a letter: codes from
+    a closed list of the operator's, never text. Anything else is a failure of the
+    step, ``invalid_value``.
     """
 
     status: int = field(repr=False)
     code: str = field(repr=False)
+    details: Sequence[str] = field(default=(), repr=False)
 
 
 class AuthenticateStep(Protocol):
@@ -305,16 +310,20 @@ class StepFailure(Exception):  # noqa: N818 - the spec's own word: a step failed
 
 
 class StepRefused(Exception):  # noqa: N818 - the spec's own word: a step refused
-    """A step refused the call: ``step_refused``, with the step's status and code.
+    """A step refused the call: ``step_refused``, with the step's status, code and
+    details (``None`` when it gave none).
 
-    Both were checked against the contract before this was raised.
+    All three were checked against the contract before this was raised.
     """
 
-    def __init__(self, step: str, status: int, code: str) -> None:
+    def __init__(
+        self, step: str, status: int, code: str, details: tuple[str, ...] | None = None
+    ) -> None:
         super().__init__(f"the step {step} refused the call")
         self.step = step
         self.status = status
         self.code = code
+        self.details = details
 
 
 class StepContractError(Exception):
@@ -715,12 +724,42 @@ def _failed(ready: ReadyStep, record: StepsRecord, reason: FailureReason) -> Non
         raise StepFailure(ready.label, reason)
 
 
+_BEFORE_THE_PROVIDER: Final[frozenset[str]] = frozenset({"before_call", "deployment_chosen"})
+"""The points of a chain that run before the provider is called: a 401 is allowed there."""
+
+_NO_DETAILS: Final = ()
+
+
+def _details_of(refusal: Refuse) -> tuple[str, ...] | None:
+    """The details of ``refusal`` as the error and the event hold them: ``None`` for
+    none, a tuple when they keep the contract. Raises ``ValueError`` otherwise."""
+    details = refusal.details
+    if type(details) is not tuple and type(details) is not list:
+        raise ValueError("a refusal's details are a list or a tuple")
+    words = tuple(cast(Sequence[str], details))
+    if words == _NO_DETAILS:
+        return None
+    if not is_step_details(words):
+        raise ValueError("a refusal's details are 1 to 8 distinct words")
+    return words
+
+
 def _refused(ready: ReadyStep, record: StepsRecord, refusal: Refuse) -> None:
     """End the call with the step's refusal. One outside the contract is a failure."""
     status, code = refusal.status, refusal.code
-    if is_refusal_status(status) and is_step_code(code):
-        record.note(ready.label, ready.mode, "refused", code)
-        raise StepRefused(ready.label, status, code)
+    try:
+        details = _details_of(refusal)
+    except ValueError:
+        details, valid = None, False
+    else:
+        valid = (
+            is_refusal_status(status)
+            and is_step_code(code)
+            and (status != 401 or ready.point in _BEFORE_THE_PROVIDER)
+        )
+    if valid:
+        record.note(ready.label, ready.mode, "refused", code, details)
+        raise StepRefused(ready.label, status, code, details)
     _failed(ready, record, "invalid_value")
 
 

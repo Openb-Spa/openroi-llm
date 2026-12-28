@@ -315,6 +315,59 @@ def test_a_refusal_answers_with_the_steps_status_and_code(
     assert line["steps"][0]["step_code"] == "quota_exceeded"
 
 
+@pytest.mark.parametrize("point", POINTS)
+@pytest.mark.parametrize("mode", ["closed", "open"])
+def test_a_401_refusal_is_answered_only_before_the_provider_is_called(
+    tmp_path: Path, point: Point, mode: str
+) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(401, "key_revoked")
+
+    with captured_logs(tmp_path) as logs:
+        answer, event, server = go(chains(**{point: [doing(point, refuse, mode)]}))
+
+    if point in BEFORE_THE_PROVIDER:
+        assert answer.status == 401
+        assert error_of(answer) == {
+            "message": "A step of the engine refused the call.",
+            "type": "refused_error",
+            "code": "step_refused",
+            "retryable": False,
+            "step_code": "key_revoked",
+        }
+        assert server.received == []
+        assert (event.outcome, event.status, event.error_code) == ("error", 401, "step_refused")
+        assert entries(event) == [(f"{point}[0]", mode, "refused", 1, "key_revoked")]
+        (line,) = logs.events("call")
+        assert (line["status"], line["error_code"]) == (401, "step_refused")
+    elif mode == "closed":
+        # After the provider, a 401 would misstate what happened: the step failed.
+        assert (answer.status, error_of(answer)["code"]) == (503, "step_failed")
+        assert entries(event) == [(f"{point}[0]", "closed", "invalid_value", 1, None)]
+    else:
+        assert (answer.status, event.outcome) == (200, "ok")
+        assert entries(event) == [(f"{point}[0]", "open", "invalid_value", 1, None)]
+
+
+@pytest.mark.parametrize("point", POINTS)
+def test_a_refusal_with_details_gives_them_to_the_client_and_the_event(
+    tmp_path: Path, point: Point
+) -> None:
+    async def refuse(*_: object) -> object:
+        return Refuse(422, "pii_blocked", ["RUT", "EMAIL"])
+
+    with captured_logs(tmp_path) as logs:
+        answer, event, _ = go(chains(**{point: [doing(point, refuse)]}))
+
+    assert answer.status == 422
+    assert error_of(answer)["step_code"] == "pii_blocked"
+    assert error_of(answer)["step_details"] == ["RUT", "EMAIL"]
+    (entry,) = event.steps
+    assert (entry.step_code, entry.step_details) == ("pii_blocked", ("RUT", "EMAIL"))
+    (line,) = logs.events("call")
+    assert line["steps"][0]["step_details"] == ["RUT", "EMAIL"]
+
+
 def test_a_call_ended_by_after_call_keeps_the_providers_status_and_usage() -> None:
     async def refuse(*_: object) -> object:
         return Refuse(422, "blocked")

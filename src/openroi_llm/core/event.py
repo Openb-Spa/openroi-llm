@@ -325,9 +325,7 @@ class CallEvent:
         if len(refusals) > 1 or (self.error_code == "step_refused" and len(refusals) != 1):
             raise EventError("a call is refused by one step, whose refusal is in steps")
         if self.error_code == "step_refused" and not (
-            self.status in REFUSAL_STATUSES
-            or self.status == 401
-            or (self.status == 200 and self.stream is True)
+            self.status in REFUSAL_STATUSES or (self.status == 200 and self.stream is True)
         ):
             raise EventError("a step_refused has the step's status, or 200 on a stream")
         if (
