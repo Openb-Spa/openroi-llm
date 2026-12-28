@@ -16,5 +16,6 @@ An agent does NOT execute a spec whose status is not **Approved**. It may do Thi
 | 002 | [OpenAI-format pass-through engine](002-openai-passthrough/spec.md) | Closed |
 | 003 | [Extension points](003-extension-points/spec.md) | Closed |
 | 004 | [Conformance suite: verdicts that tell causes apart](004-suite-verdicts/spec.md) | Closed |
+| 005 | [Steps for a control plane](005-control-plane-steps/spec.md) | Draft |
 
 The first one is the conformance suite and wire recordings (Architecture, ADR-006).
