@@ -20,6 +20,9 @@ from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
     ALLOWED_MODES,
     POINTS,
+    Answer,
+    AnswerChecks,
+    AnswerEvents,
     CallView,
     DeploymentView,
     Pass,
@@ -31,6 +34,7 @@ from openroi_llm.core.steps import (
     Replace,
     ReplaceEvents,
     Scope,
+    StepAnswered,
     StepContractError,
     StepEntry,
     StepFailure,
@@ -1520,6 +1524,139 @@ def test_a_version_1_failure_is_in_the_record_when_one_is_given(
     assert CANARY not in repr(record.entries())
 
 
+# Answers from before_call (spec 005)
+
+ANSWER_BODY: dict[str, object] = {"id": "cached-1", "choices": [{"message": {"content": "hi"}}]}
+ANSWER_EVENTS: list[dict[str, object]] = [
+    {"choices": [{"delta": {"content": "h"}}]},
+    {"choices": [{"delta": {"content": "i"}}]},
+]
+
+
+def _answering(result: object, mode: str = "closed") -> Sample:
+    async def give(*_: object) -> object:
+        return result
+
+    return Sample(mode, before_call=give)
+
+
+def _answer(
+    steps: tuple[ReadyStep, ...],
+    *,
+    stream: bool = False,
+    checks: AnswerChecks | None = None,
+    record: StepsRecord | None = None,
+) -> object:
+    return asyncio.run(
+        run_before_call(steps, call(stream=stream), body(), record or StepsRecord(), answers=checks)
+    )
+
+
+@pytest.mark.parametrize("mode", ["closed", "open"])
+def test_an_answer_ends_the_chain_with_a_copy_of_the_body(mode: str) -> None:
+    given: dict[str, object] = {"id": "cached-1", "choices": [{"message": {"content": "hi"}}]}
+    after = Sample()
+    record = StepsRecord()
+    steps = chain("before_call", Sample(), _answering(Answer(given), mode), after)
+
+    with pytest.raises(StepAnswered) as caught:
+        _answer(steps, record=record)
+
+    answered = caught.value
+    given["id"] = CANARY  # the step's own object, changed after it returned
+    assert (answered.step, answered.model, answered.events) == ("before_call[1]", "m", None)
+    assert answered.body == ANSWER_BODY
+    assert str(answered) == "the step before_call[1] answered the call"
+    assert after.seen == []
+    assert entries(record) == [("before_call[1]", mode, "answered", 1, None)]
+
+
+def test_answer_events_end_the_chain_on_a_stream() -> None:
+    record = StepsRecord()
+    steps = chain("before_call", _answering(AnswerEvents(tuple(ANSWER_EVENTS))))
+
+    with pytest.raises(StepAnswered) as caught:
+        _answer(steps, stream=True, record=record)
+
+    assert (caught.value.events, caught.value.body) == (ANSWER_EVENTS, None)
+    assert entries(record) == [("before_call[0]", "closed", "answered", 1, None)]
+
+
+def test_no_events_is_an_answer_too() -> None:
+    with pytest.raises(StepAnswered) as caught:
+        _answer(chain("before_call", _answering(AnswerEvents([]))), stream=True)
+    assert caught.value.events == []
+
+
+def test_the_model_of_an_answer_is_the_one_the_steps_before_it_left() -> None:
+    async def rename(_: CallView, given: dict[str, object]) -> object:
+        return Replace({**given, "model": "other"})
+
+    steps = chain("before_call", Sample(before_call=rename), _answering(Answer(ANSWER_BODY)))
+
+    with pytest.raises(StepAnswered) as caught:
+        _answer(steps)
+    assert caught.value.model == "other"
+
+
+def _never(_: object) -> bool:
+    return False
+
+
+@pytest.mark.parametrize(
+    ("result", "stream", "checks"),
+    [
+        (Answer(ANSWER_BODY), True, None),  # the plain answer, on a stream
+        (AnswerEvents(ANSWER_EVENTS), False, None),  # events, on a plain call
+        (Answer([ANSWER_BODY]), False, None),  # type: ignore[arg-type]
+        (Answer({"text": float("nan")}), False, None),
+        (Answer({1: CANARY}), False, None),  # type: ignore[dict-item]
+        (AnswerEvents(ANSWER_EVENTS[0]), True, None),  # type: ignore[arg-type]
+        (AnswerEvents([ANSWER_EVENTS[0], CANARY]), True, None),  # type: ignore[list-item]
+        (Answer(ANSWER_BODY), False, AnswerChecks(body=_never)),
+        (AnswerEvents(ANSWER_EVENTS), True, AnswerChecks(event=_never)),
+        (Answer(ANSWER_BODY), False, AnswerChecks(model=_never)),
+        (AnswerEvents(ANSWER_EVENTS), True, AnswerChecks(model=_never)),
+    ],
+)
+@pytest.mark.parametrize("mode", ["closed", "open"])
+def test_an_answer_outside_the_contract_is_invalid_value(
+    result: object, stream: bool, checks: AnswerChecks | None, mode: str
+) -> None:
+    record = StepsRecord()
+    steps = chain("before_call", _answering(result, mode))
+
+    if mode == "closed":
+        with pytest.raises(StepFailure) as caught:
+            _answer(steps, stream=stream, checks=checks, record=record)
+        assert_failure(caught.value, "before_call[0]", "invalid_value")
+    else:
+        assert _answer(steps, stream=stream, checks=checks, record=record) == (body(), False)
+    assert entries(record) == [("before_call[0]", mode, "invalid_value", 1, None)]
+    assert CANARY not in repr(record.entries())
+
+
+@pytest.mark.parametrize(
+    ("point", "method"), [pair for pair in METHODS if pair[0] not in ("before_call", "call_end")]
+)
+@pytest.mark.parametrize("result", [Answer(ANSWER_BODY), AnswerEvents(ANSWER_EVENTS)])
+def test_an_answer_from_any_other_point_is_wrong_type(
+    point: Point, method: str, result: object
+) -> None:
+    async def give(*_: object) -> object:
+        return result
+
+    record = StepsRecord()
+    with pytest.raises(StepFailure) as caught:
+        run(point, method, chain(point, doing(method, give)), record)
+    assert_failure(caught.value, f"{point}[0]", "wrong_type")
+
+
+def test_an_answer_shows_nothing_it_holds() -> None:
+    assert CANARY not in repr(Answer({"content": CANARY}))
+    assert CANARY not in repr(AnswerEvents([{"content": CANARY}]))
+
+
 # credentials_for (spec 005)
 
 
@@ -1636,6 +1773,8 @@ def test_a_version_1_credentials_step_cannot_refuse() -> None:
 
 def test_the_public_module_holds_what_a_steps_author_imports() -> None:
     assert sorted(public.__all__) == [
+        "Answer",
+        "AnswerEvents",
         "CallView",
         "Counters",
         "DeploymentView",
@@ -1647,6 +1786,8 @@ def test_the_public_module_holds_what_a_steps_author_imports() -> None:
         "TenantContext",
     ]
     assert public.Pass is Pass
+    assert public.Answer is Answer
+    assert public.AnswerEvents is AnswerEvents
     assert public.Replace is Replace
     assert public.ReplaceEvents is ReplaceEvents
     assert public.Refuse is Refuse

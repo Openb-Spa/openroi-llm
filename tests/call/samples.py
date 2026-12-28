@@ -1,8 +1,16 @@
 """Sample steps for the tests of the call: each method does what a test gives it."""
 
-from collections.abc import Awaitable, Callable, Mapping
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-from openroi_llm.core.steps import CallView, DeploymentView, Pass, ReadyChains, ready_step
+from openroi_llm.core.steps import (
+    Answer,
+    CallView,
+    DeploymentView,
+    Pass,
+    ReadyChains,
+    ready_step,
+)
 from openroi_llm.usage.counters import Counters
 
 Behaviour = Callable[..., Awaitable[object]]
@@ -48,13 +56,48 @@ class Sample:
         return None if behaviour is None else await behaviour(call, event)
 
 
+class TenantCache:
+    """An exact cache of plain answers, keyed by the tenant and the body (spec 005).
+
+    ``before_call`` answers a body this tenant has asked before; ``after_call``
+    keeps the provider's answer. The tenant is part of the key: one tenant's
+    answer is never another's (Constitution §1.12).
+    """
+
+    failure_mode = "closed"
+    budget_seconds = 1.0
+
+    def __init__(self) -> None:
+        self.answers: dict[tuple[str, str], dict[str, object]] = {}
+
+    @staticmethod
+    def _key(call: CallView, body: dict[str, object]) -> tuple[str, str]:
+        return call.tenant.tenant, json.dumps(body, sort_keys=True)
+
+    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass | Answer:
+        key = self._key(call, body)
+        found = self.answers.get(key)
+        if found is None:
+            call.scope["cache_key"] = key
+            return Pass()
+        return Answer(found)
+
+    async def after_call(
+        self, call: CallView, body: dict[str, object], usage: Counters | None
+    ) -> Pass:
+        key = call.scope.get("cache_key")
+        if isinstance(key, tuple):
+            self.answers[key] = body
+        return Pass()
+
+
 def doing(method: str, behaviour: Behaviour, mode: str = "closed", budget: float = 1.0) -> Sample:
     step = Sample(mode, budget)
     step.behaviours[method] = behaviour
     return step
 
 
-def chains(**by_point: list[Sample]) -> ReadyChains:
+def chains(**by_point: Sequence[object]) -> ReadyChains:
     ready = {
         point: tuple(
             ready_step(step, point, position, f"steps.{point}[{position}]")  # type: ignore[arg-type]

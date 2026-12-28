@@ -1,7 +1,8 @@
 """The README's examples load and run, so the documentation cannot drift from the engine.
 
 Its first YAML block is a whole configuration. Its second is the ``steps``
-section alone, and its Python block is the step that section names.
+section alone, and its first Python block is the step that section names. Its
+second Python block is a cache that answers without the provider (spec 005).
 """
 
 import asyncio
@@ -49,7 +50,7 @@ def test_the_readme_has_one_example_configuration_and_one_of_the_steps() -> None
     whole, steps = _yaml_blocks()
     assert whole.startswith("model_list:\n")
     assert steps.startswith("openroi_llm:\n  steps:\n")
-    assert len(_blocks("python")) == 1
+    assert len(_blocks("python")) == 2
 
 
 def test_the_readme_example_configuration_loads(tmp_path: Path) -> None:
@@ -81,19 +82,31 @@ def test_the_readme_example_configuration_loads(tmp_path: Path) -> None:
 @pytest.fixture
 def example_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     """The README's step, written where its docstring says and importable as the YAML names it."""
-    (source,) = _blocks("python")
-    assert source.startswith('"""acme_steps/budget.py: ')
+    yield from _imported(tmp_path, monkeypatch, 0, "budget")
+
+
+@pytest.fixture
+def cache_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """The README's cache, written where its docstring says."""
+    yield from _imported(tmp_path, monkeypatch, 1, "cache")
+
+
+def _imported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int, module: str
+) -> Iterator[Any]:
+    source = _blocks("python")[block]
+    assert source.startswith(f'"""acme_steps/{module}.py: ')
     package = tmp_path / "packages" / "acme_steps"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "budget.py").write_text(source, encoding="utf-8")
+    (package / f"{module}.py").write_text(source, encoding="utf-8")
     monkeypatch.syspath_prepend(str(package.parent))
-    names = ("acme_steps", "acme_steps.budget")
+    names = ("acme_steps", f"acme_steps.{module}")
     for name in names:
         sys.modules.pop(name, None)
     importlib.invalidate_caches()
     try:
-        yield importlib.import_module("acme_steps.budget")
+        yield importlib.import_module(f"acme_steps.{module}")
     finally:
         for name in names:
             sys.modules.pop(name, None)
@@ -165,3 +178,33 @@ def test_the_readme_step_runs_in_a_call(tmp_path: Path, example_package: Any) ->
         ("before_call[0]", "closed", "refused", "token_budget_spent")
     ]
     assert all(event.steps == () for event in (events[0], events[1], events[3]))
+
+
+def test_the_readme_cache_answers_its_tenant_without_the_provider(cache_module: Any) -> None:
+    entry = (StepEntryConfig("acme_steps.cache:cache"),)
+    chains = load_chains({"before_call": entry, "after_call": entry})
+    body = json.dumps({"id": "fresh", "choices": []}).encode()
+
+    async def scenario() -> tuple[list[Answer], Engine, int]:
+        async with LocalServer(plain(200, body)) as server:
+            running = engine([deployment("m", server.url + "/v1")], chains=chains)
+            answers = [
+                await call(running, request(body=chat("m"), tenant=tenant))
+                for tenant in ("acme", "acme", "globex", "acme")
+            ]
+            return answers, running, len(server.received)
+
+    answers, running, sent = asyncio.run(scenario())
+
+    # acme's second and third calls are answered from the cache; globex has a cache of its own.
+    assert [answer.json()["id"] for answer in answers] == ["fresh"] * 4
+    assert sent == 2
+    events = sink_of(running).events
+    assert [event.upstream_attempts for event in events] == [1, 0, 1, 0]
+    assert [[entry.result for entry in event.steps] for event in events] == [
+        [],
+        ["answered"],
+        [],
+        ["answered"],
+    ]
+    assert len(cache_module.cache.answers) == 2
