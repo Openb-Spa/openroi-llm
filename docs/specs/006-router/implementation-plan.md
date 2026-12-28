@@ -1,6 +1,6 @@
 # Implementation plan — 006 Router: retries, fallbacks and balancing
 
-**Status:** Proposed, for approval by the General Manager. No source code is written before this plan is approved and committed (PAD §6), nor before spec 005 closes. Spec 008 (the socket fix and the 5 ms budget) also lands before spec 005's code; every step here starts from `main` as those two specs leave it.
+**Status:** Approved by the General Manager on 2026-12-28, with one pull request per step. No source code is written before this plan is approved and committed (PAD §6), nor before spec 005 closes. Spec 008 (the socket fix and the 5 ms budget) also lands before spec 005's code; every step here starts from `main` as those two specs leave it.
 
 **Date:** 2026-12-28.
 
