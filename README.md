@@ -9,7 +9,7 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
 - [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts specs 002 and 003 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
 - [`conformance/README.md`](conformance/README.md): the conformance suite, a separate package that checks tenant isolation, usage counting and declared failures of any OpenAI-compatible gateway. How to run it and how to write a target profile.
-- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, and spec 003, the extension points, are **Closed**.
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, spec 003, the extension points, spec 004, the suite's verdicts, and spec 008, the overhead budget, are **Closed**.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
 ## Goals
@@ -188,6 +188,40 @@ uv run python -m openroi_llm serve --config engine.yaml [--host 127.0.0.1] [--po
   - `format: observation-v2` writes the projection that the conformance suite reads instead, with the steps that failed. `format: observation-v1` writes the projection of before, without them.
 - **A log of JSON lines,** metadata only, at any level. It holds one line per call, the start and stop of the engine, and its errors. Third-party records are written without their message.
 
+### Overhead
+
+The engine adds at most **5 ms at p95** to a plain chat call and to the first byte of a stream, with a step at every point of the call ([ADR-029](docs/Architecture.md)). That is the time the client waits through the engine minus the time it waits for the same call sent directly to the same upstream, one call at a time, on loopback, against a fake upstream that answers at once. Every pull request measures it in CI.
+
+Last measured on 2026-12-28: Linux in a WSL2 virtual machine on an 8-core laptop, Python 3.12, the packages of `uv.lock`; 6 rounds of 200 calls. In milliseconds of time added; the passing step runs at every point, once or five times:
+
+| Call | Steps per point | p50 | p95 | p99 | Calls a second, 8 at once |
+|---|---|---|---|---|---|
+| Chat | 0 | 1.59 | 1.99 | 2.54 | 542 |
+| Chat | 1 | 1.79 | **2.36** | 3.10 | 492 |
+| Chat | 5 | 1.98 | 2.39 | 2.88 | 450 |
+| Stream, first byte | 0 | 1.50 | 1.80 | 2.43 | 228 |
+| Stream, first byte | 1 | 1.75 | **2.07** | 2.51 | 167 |
+| Stream, first byte | 5 | 1.95 | 2.29 | 2.96 | 110 |
+| Stream, last byte (66 events) | 0 | 3.58 | 4.60 | 4.66 | 228 |
+| Stream, last byte | 1 | 5.36 | 6.28 | 6.68 | 167 |
+| Stream, last byte | 5 | 8.17 | 9.55 | 11.27 | 110 |
+| Embeddings | 0 | 1.54 | 1.91 | 2.17 | 528 |
+| Embeddings | 1 | 1.74 | 2.20 | 2.52 | 497 |
+| Embeddings | 5 | 1.94 | 2.31 | 2.96 | 444 |
+
+- **What is budgeted.** The two numbers in bold. The rest is published: a whole stream grows with its events, since each `stream` step runs on every event.
+- **Capacity.** One process serves about 500 plain calls or about 170 streams a second with a step at every point. Past that, what grows is the wait in its queue: size the number of processes before that point.
+- **Your own steps.** Their time is not in these numbers. Each is bounded by its `budget_seconds` and recorded in the event's `step_seconds`.
+- **Windows.** The numbers there are not the reference: there, `httpx`'s async client, which the engine uses towards the provider, adds about 5 ms by itself, even directly.
+
+To measure it on your machine, from the repository root:
+
+```
+uv run python -m tests.overhead [--rounds 6] [--calls 200] [--out report.json] [--fail-above MS]
+```
+
+It starts a fake upstream and three engines on free loopback ports, with synthetic keys, and prints the table. It exits 1 when `--fail-above` is given and a budgeted p95 is above it, and 2 when a process does not start or a call fails. The contract is [spec 008](docs/specs/008-overhead-budget/spec.md).
+
 ### Known limits
 
 The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec), [spec 003](docs/specs/003-extension-points/spec.md#open-items-after-this-spec)) list them. In short:
@@ -200,7 +234,7 @@ The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open
 
 ## How work happens
 
-Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002 and 003 are closed.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002, 003, 004 and 008 are closed.
 
 ## License
 
