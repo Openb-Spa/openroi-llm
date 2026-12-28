@@ -17,7 +17,7 @@ Dependency rule: arrows point toward `core/`'s types, never from them outward. A
 | `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` | Tentative: no module yet |
 | `usage/` | Disjoint counters from the provider's usage block, kept beside it (`counters.py`); stream events read as server-sent events (`sse.py`) | — | Fixed by spec 002 |
 | `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002, 003 and 004 |
-| `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn` | All of the above, `uvicorn` | Fixed by specs 002 and 003 |
+| `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn`; its listening socket gives every accepted connection `TCP_NODELAY` (outside Windows, ADR-029) | All of the above, `uvicorn` | Fixed by specs 002, 003 and 008 |
 | `steps.py` | The public names a step's author imports (`openroi_llm.steps`) | `core/`, `usage/` | Fixed by spec 003 |
 | `sink.py` | The event file: JSON Lines, a bounded queue, a writer thread, drained at stop | `core/` (the event), the logging module | Fixed by spec 002 |
 | `logging.py` | Metadata-only logging: one function per log event, JSON lines, third-party records without their message | `core/` (the error table) | Fixed by specs 002 and 003 |

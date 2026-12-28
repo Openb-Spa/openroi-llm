@@ -183,9 +183,28 @@ def prepare(path: Path, *, log_stream: TextIO | None = None) -> Prepared:
 
 
 def listening_socket(host: str, port: int) -> socket.socket:
-    """A socket bound to ``host`` and ``port``, listening. Raises ``OSError``."""
+    """A socket bound to ``host`` and ``port``, listening. Raises ``OSError``.
+
+    It has the options ``socket.create_server`` gives, but its protocol is
+    ``IPPROTO_TCP``: asyncio turns ``TCP_NODELAY`` on for an accepted connection
+    only when the listening socket says so, and ``create_server`` leaves the
+    protocol at 0. Without it, Nagle's algorithm holds the body of each answer
+    until the client acknowledges its head (spec 008).
+    """
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    return socket.create_server((host, port), family=family, backlog=2048)
+    sock = socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    try:
+        if sys.platform != "win32":
+            # Windows lets a second socket take the port with this option.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind((host, port))
+        sock.listen(2048)
+    except OSError:
+        sock.close()
+        raise
+    return sock
 
 
 class Service:

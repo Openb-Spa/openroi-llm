@@ -103,12 +103,12 @@ A new ADR in `docs/Architecture.md`, numbered after the last ADR when the spec's
 
 - **IPv6.** `--host ::1` gives an IPv6 socket with `IPV6_V6ONLY` and `TCP_NODELAY` on its connections. A host that cannot bind still gives exit code 1, as today.
 - **A port in use.** Unchanged: exit code 1.
-- **Windows.** The socket is made without `SO_REUSEADDR`, as today. The measurement runs, but its numbers are not the reference.
+- **Windows.** The socket is made without `SO_REUSEADDR`, as today. asyncio's proactor loop, the default on Windows, creates each accepted socket with protocol 0 and never sets `TCP_NODELAY` on it, whatever the listening socket: on Windows the fix changes nothing, and the test of `TCP_NODELAY` is skipped there. The measurement runs, but its numbers are not the reference.
 - **A slow runner.** A budgeted overhead between 5 and 10 ms in CI passes and shows in the summary; it is reviewed on the reference platform.
 
 ## Acceptance criteria
 
-- [ ] An accepted connection on `listening_socket`'s socket has `TCP_NODELAY` set, for IPv4 and IPv6, checked by accepting through asyncio as uvicorn does.
+- [ ] An accepted connection on `listening_socket`'s socket has `TCP_NODELAY` set, for IPv4 and IPv6, checked by accepting through asyncio as uvicorn does, outside Windows (edge cases).
 - [ ] The socket keeps `SO_REUSEADDR` outside Windows, `IPV6_V6ONLY` on IPv6 and the backlog of 2048. The start tests (port in use, exit codes) pass unchanged.
 - [ ] `python -m tests.overhead` starts the upstream and the three engines, runs the rounds, writes the report of this spec, stops every process, and exits 0, 1 or 2 as stated.
 - [ ] On the reference platform, with one step at every point, the p95 overhead is ≤ 5 ms for a plain chat call and for the first byte of a stream.
@@ -127,6 +127,7 @@ A new ADR in `docs/Architecture.md`, numbered after the last ADR when the spec's
 ## Departures from the Think
 
 - The command takes `--fail-above`, so that CI states the 10 ms limit, rather than the command knowing it.
+- On Windows the fix does not reach accepted connections: asyncio's proactor loop never sets `TCP_NODELAY` on them. Found while writing step 1; the Think assumed asyncio behaves the same on every platform. The reference platform is Linux, so the budget is unchanged.
 - Capacity is measured at 8 connections only. The Think's measurement also ran 32; at that load the process is saturated, and the figure says less than the one at 8.
 
 ## Open items after this spec
