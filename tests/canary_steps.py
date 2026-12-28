@@ -1,14 +1,17 @@
-"""Steps that try to leak a canary every way a step can (spec 003, step 9).
+"""Steps that try to leak a canary every way a step can (spec 003, step 9; spec 005, step 7).
 
 ``tests/test_canary.py`` names them in the engine's configuration. They put the
 canary in the scope, raise it, and return it where the contract allows no such
 value. One fails closed and one refuses, when the body asks for it, so that the
-errors the client gets are checked too.
+errors the client gets are checked too. Since spec 005 one also refuses with
+the canary in a detail, and answers with the canary in its own answer, and the
+scope keeps the value of a client header that holds it.
 """
 
 from collections.abc import Mapping
 
 from openroi_llm.steps import (
+    Answer,
     CallView,
     Counters,
     DeploymentView,
@@ -19,6 +22,8 @@ from openroi_llm.steps import (
 )
 
 CANARY = "sk-conf-canary-run-6b2e"
+HEADER = "x-canary"
+"""A client header the configuration lists; the client sends the canary in it."""
 
 
 class _InScope:
@@ -28,7 +33,7 @@ class _InScope:
     budget_seconds = 1.0
 
     async def before_call(self, call: CallView, body: dict[str, object]) -> Pass:
-        call.scope[CANARY] = {CANARY: [CANARY]}
+        call.scope[CANARY] = {CANARY: [CANARY], "header": call.headers.get(HEADER)}
         return Pass()
 
 
@@ -92,11 +97,15 @@ class _OnDemand:
     failure_mode = "closed"
     budget_seconds = 1.0
 
-    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass | Refuse:
+    async def before_call(self, call: CallView, body: dict[str, object]) -> Pass | Refuse | Answer:
         if body.get("seed") == 1:
             raise RuntimeError(CANARY)
         if body.get("seed") == 2:
             return Refuse(403, "blocked")
+        if body.get("seed") == 3:  # a detail must be a word: a sentence with the canary fails
+            return Refuse(422, "pii_blocked", ("RUT", f"see {CANARY}"))
+        if body.get("seed") == 4:  # a cached answer: the client's to read, never the engine's
+            return Answer({"id": "cached", "choices": [{"message": {"content": CANARY}}]})
         return Pass()
 
 

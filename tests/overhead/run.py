@@ -168,7 +168,11 @@ def processes() -> Iterator[dict[str, int]]:
         "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO), os.environ.get("PYTHONPATH")])),
     }
     started: list[subprocess.Popen[bytes]] = []
-    with tempfile.TemporaryDirectory(prefix="openroi-overhead-") as folder:
+    # On Windows, a file of an engine just terminated may stay locked for a moment: what is
+    # left in the temporary folder is not worth failing the measurement for.
+    with tempfile.TemporaryDirectory(
+        prefix="openroi-overhead-", ignore_cleanup_errors=True
+    ) as folder:
         try:
             ports = {DIRECT: free_port()}
             commands = {DIRECT: ["-m", "tests.overhead.upstream", "--port", str(ports[DIRECT])]}
