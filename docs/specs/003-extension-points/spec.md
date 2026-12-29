@@ -305,7 +305,7 @@ What this spec leaves open, besides its out-of-scope list. Each is a known limit
 - **Blocking work on the event loop.** Step methods are `async` on the engine's event loop and must move blocking work to a thread with `asyncio.to_thread` themselves.
 - **The stop bound.** With up to 10 seconds for calls in flight, up to 10 seconds for `call_end` chains still running, and up to 10 seconds to drain the sink, a stop may take up to 30 seconds (25 in spec 002).
 - **`after_call` and `stream` configured apart.** Configuring one without the other leaves the other kind of answer relayed without steps (`README.md`).
-- **What steps cannot see or return yet.**
+- **What steps cannot see or return yet.** [Spec 005](../005-control-plane-steps/spec.md) reopens these decisions (this spec's Think, Q-2 and Q-4) and closes each of them: client headers in `call.headers`, `Answer` and `AnswerEvents`, `credentials_for`, 401 before the provider and `details` in a refusal.
   - `CallView` carries `call_id`, `tenant`, `route`, `stream` and `scope` only: steps do not see client request headers.
   - `CredentialsStep` takes `(tenant, deployment)` and returns a `Secret`: it receives no `CallView` and cannot return `Refuse`.
   - `before_call` has no `Answer` result yet for answering without calling the provider.

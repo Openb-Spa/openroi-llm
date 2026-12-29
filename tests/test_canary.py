@@ -18,7 +18,10 @@ With steps (spec 003), the same calls run through the steps of
 ``tests/canary_steps.py``, named in the configuration at every point: they put
 the canary in the scope, raise it, and return it where no such value is allowed.
 Two more calls make a step fail closed and refuse: the errors the client gets
-hold no canary either.
+hold no canary either. Since spec 005, a listed client header holds the
+canary, a step tries to refuse with it as a detail (it fails the shape), and a
+step answers with it without the provider: none of it reaches a log line or an
+event.
 """
 
 import asyncio
@@ -32,7 +35,7 @@ import httpx
 import pytest
 
 from openroi_llm.logging import CAPPED_LOGGERS
-from tests.canary_steps import CANARY
+from tests.canary_steps import CANARY, HEADER
 from tests.providers.server import STREAM_HEAD, LocalServer, Received, chunk, response_bytes
 from tests.server.support import (
     CLIENT_KEYS,
@@ -112,10 +115,15 @@ def body(model: str, **extra: object) -> dict[str, object]:
 
 
 async def calls_that_end_in_a_step(client: httpx.AsyncClient) -> list[httpx.Response]:
-    """A closed failure and a refusal of ``before_call``: the body's ``seed`` asks for each."""
+    """A closed failure, a refusal, a refusal whose detail holds the canary, and an answer of
+    ``before_call``: the body's ``seed`` asks for each."""
     return [
-        await client.post("/v1/chat/completions", json=body("plain", seed=seed), headers=AUTH)
-        for seed in (1, 2)
+        await client.post(
+            "/v1/chat/completions",
+            json=body("plain", seed=seed),
+            headers={**AUTH, HEADER: CANARY},
+        )
+        for seed in (1, 2, 3, 4)
     ]
 
 
@@ -126,6 +134,7 @@ async def calls(client: httpx.AsyncClient, port: int) -> None:
         "cookie": f"a={CANARY}",
         "x-forwarded-for": CANARY,
         "user-agent": CANARY,
+        HEADER: CANARY,
     }
     for model in ("error", "event", "stream", "plain", "broken", "silent", "gzip"):
         await client.post(
@@ -183,6 +192,7 @@ def test_the_canary_reaches_no_log_line_and_no_event(
                 level="DEBUG",
                 event_format=event_format,
                 steps=CONFIGURED_STEPS if steps else None,
+                client_headers=[HEADER],
             )
             async with running(config, grace=0) as engine:  # cancels "hang" before its timeout
                 for name in {*known, *logging.root.manager.loggerDict}:
@@ -231,10 +241,14 @@ def test_the_canary_reaches_no_log_line_and_no_event(
         return
 
     # The steps ran and failed in every way, and what they held is nowhere.
-    failed, refused = ended_in_a_step
+    failed, refused, bad_detail, answered = ended_in_a_step
     assert (failed.status_code, failed.json()["error"]["code"]) == (503, "step_failed")
     assert (refused.status_code, refused.json()["error"]["step_code"]) == (403, "blocked")
-    assert CANARY not in failed.text + refused.text
+    assert (bad_detail.status_code, bad_detail.json()["error"]["code"]) == (503, "step_failed")
+    assert CANARY not in failed.text + refused.text + bad_detail.text
+    # The answer is the step's own: the client gets it, and the engine wrote none of it.
+    assert answered.status_code == 200
+    assert answered.json()["choices"][0]["message"]["content"] == CANARY
     call_lines = [line for line in lines if line["event"] == "call"]
     seen = {
         (entry["step"].split("[")[0], entry["result"])
@@ -245,6 +259,7 @@ def test_the_canary_reaches_no_log_line_and_no_event(
         ("before_call", "raised"),
         ("before_call", "invalid_value"),
         ("before_call", "refused"),
+        ("before_call", "answered"),
         ("deployment_chosen", "raised"),
         ("deployment_chosen", "invalid_value"),
         ("after_call", "raised"),
@@ -254,7 +269,10 @@ def test_the_canary_reaches_no_log_line_and_no_event(
         ("call_end", "raised"),
         ("call_end", "wrong_type"),
     }
-    assert [line["failed_step"] for line in call_lines if line["failed_step"]] == ["before_call[3]"]
+    assert [line["failed_step"] for line in call_lines if line["failed_step"]] == [
+        "before_call[3]",
+        "before_call[3]",
+    ]
     if event_format == "observation-v2":
         modes = [
             failure["mode"] for record in events(tmp_path) for failure in record["step_failures"]
