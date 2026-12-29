@@ -14,7 +14,7 @@ Dependency rule: arrows point toward `core/`'s types, never from them outward. A
 |---|---|---|---|
 | `core/` | The call function, `handle_call` (`call.py`): routes, order of checks, pass-through, streaming, step chains, every exit. The error table (`errors.py`), the steps contract and its built-in steps (`steps.py`, `builtin_steps.py`, `step_loading.py`), the per-call event (`event.py`), the client headers a step may read (`headers.py`), secrets and tenant names. No external dependencies | `errors`, `headers`, `secret`, `tenant`: nothing. `steps`, `event`: `usage/`. The call function: `providers/`, `usage/`, the logging module | Fixed by specs 002, 003 and 005 |
 | `providers/` | Adapters per wire format. In spec 002: OpenAI pass-through (`openai.py`) and one HTTP client per tenant and origin (`http.py`). Anthropic and Gemini later. The adapter interface is internal until the second adapter (ADR-003) | `core/`, `httpx` | Fixed by spec 002 for OpenAI |
-| `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` | Tentative: no module yet |
+| `router/` | Attempt plan, retries, fallbacks and load balancing (`simple-shuffle`). Health per tenant, deployment and credential, and pauses (ADR-032). No clock or random source of its own | `core/` | Decided by ADR-032; built in spec 006 |
 | `usage/` | Disjoint counters from the provider's usage block, kept beside it (`counters.py`); stream events read as server-sent events (`sse.py`) | — | Fixed by spec 002 |
 | `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002, 003, 004 and 005 |
 | `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn`; its listening socket gives every accepted connection `TCP_NODELAY` (outside Windows, ADR-029) | All of the above, `uvicorn` | Fixed by specs 002, 003 and 008 |
@@ -81,8 +81,9 @@ Reads a documented subset of `litellm_config.yaml`: the model list, the router p
 **Version 1** (specs 002, 003 and 004; ADR-021, ADR-024, ADR-028) is one YAML file, read once at start.
 - **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events (`event`, `observation-v1` or `observation-v2`), logging, limits, http and steps (`authenticate`, `credentials`, and a list of `package.module:name` or `{ref, failure_mode: closed}` entries for each of the five points of version 2).
 - **Credentials** are written only as `os.environ/NAME`. Client credentials are never shared between tenants or used as upstream credentials; tenants may share an upstream credential value (ADR-028).
-- **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them), stops the start. The router parameters come with the router spec.
+- **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them, until spec 006), stops the start.
 - **Client headers** (ADR-030, spec 005): an optional `client_headers` list of up to 32 names: the request headers the steps may read. Built in spec 005.
+- **The router** (ADR-032, spec 006): a repeated `model_name` forms a group, each deployment with an id (`model_info.id`, or `<model_name>#<n>`) and an optional `weight` and `order`; tenants' upstream credentials may be keyed by deployment id; `router_settings` is read with six keys (`num_retries`, `fallbacks`, `routing_strategy`, `allowed_fails`, `cooldown_time`, `disable_cooldowns`) and refuses every other by name. A compatible widening: `config_version` stays 1. Built in spec 006.
 
 ### 2.6 Python library
 
@@ -92,7 +93,7 @@ To be considered (ADR-007 and section 5, P-7). Spec 002 keeps the option open. T
 
 1. **Non-streaming call.** Authentication → pre-call steps → attempt plan → provider → post-call steps → event.
 2. **Streaming call.** The same. The usage block is always requested from the provider. The event is emitted when the stream closes, on every exit: normal end, error, cancellation or client disconnect.
-3. **Provider failure.** The error is classified, the call is retried or moves to the next attempt, and the health of that credential for that tenant is recorded.
+3. **Provider failure.** The error is classified, the call is retried or moves to the next attempt, and the health of that credential for that tenant is recorded (ADR-032, spec 006).
 4. **Configuration reload.** Without cutting calls in flight.
 
 The engine's overhead budget is ADR-029: p95 ≤ 5 ms added to a non-streaming call and to the first byte of a streaming one, with a step at every point.
@@ -162,6 +163,18 @@ The engine's overhead budget is ADR-029: p95 ≤ 5 ms added to a non-streaming c
   - **The observation schema stays at version 2.** `observation-v1` and `observation-v2` write what they wrote: an answered call is a record with 0 attempts and no usage, which they already allow. The conformance suite does not change.
 
   All of it stays metadata only (Constitution §1.8): details have a fixed shape, and no header value is recorded. Alternative considered: `first_content_at` as the time the event arrived from the provider, which leaves out the time the `stream` steps add before the client sees it. Decided in spec 005 (Q-3, Q-5 to Q-7).
+
+- **ADR-032 [2026-12-29] The router.** How a call finds its provider when a client model has several deployments, and what the engine does when one fails, as spec 006 defines it. Every part is a compatible widening: Configuration version 1, the steps contract version 2 and the error table version 1 keep their numbers, and a file valid before it loads and behaves the same, with one attempt per call and no pause.
+  - **Groups and ids.** Entries of `model_list` that share a `model_name` form a group, in the file's order. Each deployment has an id: `model_info.id`, or `<model_name>#<n>`, its position in the group. Ids differ from each other and from every `model_name`. A tenant's upstream credentials may be keyed by id, then `model_name`, then `"*"`. `DeploymentView` gains `id`.
+  - **The configuration subset.** `router_settings` is read with `num_retries` (0 to 3), `fallbacks` (one level, never followed further), `routing_strategy` (`simple-shuffle` only), `allowed_fails`, `cooldown_time` (1 to 300 s) and `disable_cooldowns`; `litellm_params` gains `weight` and `order` (1 to 100). Every other key is refused by name. For every group, `(1 + num_retries) × (1 + its fallbacks)` is at most 8, or the start is refused.
+  - **A fixed classification.** A provider's 408, 429, 500, 502, 503 or 504, and the engine's `upstream_timeout`, `upstream_unreachable` and `upstream_invalid_response`, are retried in the group and move to a fallback. A provider's 401, 403 or 404 ends the call but counts toward a pause. Any other status (every 400, a content-policy refusal included) and every step's refusal or failure end the call and count for nothing. It is not configurable.
+  - **The attempt plan.** The group, then its fallbacks; `1 + num_retries` attempts per group, in the strategy's order. Each attempt runs `deployment_chosen` and `credentials` for its deployment. No wait across deployments; before the same one, its `retry-after` up to 2 s or else 0.5 s, and none over 2 s is waited for. A plain answer may be retried until the client is answered; a stream not once the provider has answered 2xx with an event stream. When every attempt fails, the client gets the last attempt's error. `after_call`, `stream` and `call_end` run once.
+  - **Balancing.** `simple-shuffle`: tiers by `order`, a weighted draw within each tier. No strategy reads other calls, since under Constitution §1.12 that state would have to be per tenant; load- and latency-aware strategies are left to a later spec.
+  - **Health and pauses.** Off unless `allowed_fails` is set. An entry is keyed by `(tenant, deployment id, fingerprint)`, the fingerprint an HMAC-SHA-256 of the upstream credential under a key drawn at start and never written. `allowed_fails` failures within 60 s pause it for `cooldown_time`, or the provider's longer `retry-after` up to 300 s. Two tenants on one shared credential (ADR-028) have two entries. At most 10 000 entries, in memory, per process (Constitution §1.14).
+  - **`upstream_paused`.** When every deployment of a call's plan is paused for its tenant and credential, the engine answers 503, retryable, type `upstream_error`, with `retry-after`, and does not call the provider. It is the fifteenth code of the error table.
+  - **The overhead budget** (ADR-029) holds: the router adds a lookup and a choice per attempt, and the CI measurement runs unchanged.
+
+  Nothing the router keeps comes from a request: its state is keyed by what the configuration and the operator's steps give (Constitution §1.10, §1.12). Alternatives considered: pauses per deployment or per credential alone, which let one tenant's failures stop another's calls on a shared deployment; a configurable classification; retries on by default; strategies that count calls in flight. Decided in spec 006 (Q-1 to Q-10, Q-13).
 
 ## 5. Pending decisions
 
