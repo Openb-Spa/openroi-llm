@@ -74,6 +74,8 @@ One versioned event per call, sent to a destination the operator configures. Met
 
 Version 3 of the event and of the log (ADR-031, spec 005) adds `answered`, `step_details` and `first_content_at`. It is what the engine writes, since spec 005: the sink's `event` format writes version 3, and `observation-v1` and `observation-v2` are unchanged.
 
+Version 4 of the event and of the log (ADR-033, spec 006) adds what the router did: `attempts`, `paused` and `deployment.id`, with `upstream_attempts` from 0 to 8. Built in spec 006; until then the engine writes version 3.
+
 ### 2.5 Configuration
 
 Reads a documented subset of `litellm_config.yaml`: the model list, the router parameters and the references to environment variables (ADR-007).
@@ -175,6 +177,18 @@ The engine's overhead budget is ADR-029: p95 ≤ 5 ms added to a non-streaming c
   - **The overhead budget** (ADR-029) holds: the router adds a lookup and a choice per attempt, and the CI measurement runs unchanged.
 
   Nothing the router keeps comes from a request: its state is keyed by what the configuration and the operator's steps give (Constitution §1.10, §1.12). Alternatives considered: pauses per deployment or per credential alone, which let one tenant's failures stop another's calls on a shared deployment; a configurable classification; retries on by default; strategies that count calls in flight. Decided in spec 006 (Q-1 to Q-10, Q-13).
+
+- **ADR-033 [2026-12-29] Per-call event, version 4, with the log.** The event records what the router of ADR-032 did. It follows ADR-031, which is not edited.
+  - **`attempts`:** one entry per request sent to a provider, 0 to 8, in order: the deployment's id, `sent_at`, `seconds` (until the attempt's outcome was known: its failure, or the provider's headers for the attempt that is relayed), `upstream_status` (or null when the provider did not answer) and `error_code` (the engine's code for that attempt, null for the one relayed).
+  - **`paused`:** the deployment ids a call skipped because of a pause, in the plan's order, each once.
+  - **`deployment.id`.** `deployment`, `upstream_status` and `upstream_headers_at` are those of the last attempt.
+  - **`upstream_attempts`** is the length of `attempts`. A call of `chat.completions` or `embeddings` with outcome `ok` now has either an `answered` entry and 0 attempts, or 1 to 8 attempts of which the last is relayed; ADR-031 allowed exactly 1.
+  - **Usage** is that of the answer relayed. A failed attempt has no usage the engine can read, and none is invented.
+  - **Why a new version.** A strict reader of version 3 refuses the new fields and more than one attempt. The engine writes version 4 only.
+  - **The log's version 4** carries the counts of `attempts` and `paused` in the `call` line, and writes a `deployment_paused` line when a pause starts: the tenant, the deployment id, the status or code that started it and the seconds it lasts.
+  - **The observation schema stays at version 2.** `upstream_attempts` is already a count there; `observation-v1` and `observation-v2` write what they wrote.
+
+  All of it stays metadata only (Constitution §1.8, §1.9): ids, times, statuses and codes; never a credential or its fingerprint. Alternative considered: one event per attempt, which would count one call several times. Decided in spec 006 (Q-11).
 
 ## 5. Pending decisions
 

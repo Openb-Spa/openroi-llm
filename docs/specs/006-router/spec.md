@@ -36,8 +36,8 @@ A configuration file that is valid today stays valid and behaves the same: one d
 | Configuration | 1, compatible | Groups, `model_info.id`, `weight`, `order`, credentials by deployment id, the `router_settings` subset. Every valid file stays valid (as ADR-028) |
 | Steps | As spec 005 leaves it, compatible | `DeploymentView.id`; `deployment_chosen` and `credentials` run once per attempt |
 | Error table | 1, compatible | `upstream_paused` added |
-| Per-call event | The next version after spec 005's (4 if spec 005 bumps it to 3), by ADR | `attempts`, `paused`, `deployment.id`, `upstream_attempts` up to 8 |
-| Log | With the event | Attempt and pause counts in the `call` line; a `deployment_paused` line |
+| Per-call event | 4 (ADR-033), after spec 005's version 3 | `attempts`, `paused`, `deployment.id`, `upstream_attempts` up to 8 |
+| Log | 4, with the event | Attempt and pause counts in the `call` line; a `deployment_paused` line |
 | Observation schema | 2, unchanged | `upstream_attempts` is already a count |
 | Case catalog (suite) | 4 | ISO-9 added |
 | Target profile, report (suite) | Unchanged | — |
@@ -149,9 +149,9 @@ The router has no random source and no clock of its own. Both are passed to it a
 
 It carries `retry-after`: the whole seconds, rounded up and at least 1, until the first pause in the call's plan ends. The provider is not called; `deployment_chosen` runs for each deployment the plan reaches, `credentials` too, and `call_end` runs.
 
-### Per-call event: the next version
+### Per-call event, version 4
 
-What it adds to the version spec 005 leaves:
+What it adds to version 3 (ADR-031, spec 005):
 
 - **`attempts`**: a list of 0 to 8 entries, one per request sent, in order. Each holds `deployment` (the id), `sent_at` (a timestamp, as the event's other times), `seconds` (from `sent_at` to the moment the attempt's outcome was known: the failure, or the provider's headers for the attempt that is relayed), and how it ended: `upstream_status` (a whole number, or null when the provider did not answer) and `error_code` (the engine's code for that attempt, or null when the attempt is the one relayed).
 - **`paused`**: the deployment ids skipped because of a pause, in the plan's order, each once.
