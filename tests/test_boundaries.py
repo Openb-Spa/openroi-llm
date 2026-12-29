@@ -23,6 +23,10 @@
 - **The public steps module only names the contract** (ADR-025): ``openroi_llm.steps``
   imports from ``core/`` and ``usage/`` and from nowhere else, so that a step's
   author who imports it pulls in no server, no configuration and no provider.
+- **The router is pure logic** (ADR-032): ``router/`` builds on ``core/`` only. It
+  imports nothing from ``config/``, ``providers/``, ``usage/``, the logging module
+  or the sink, and has no clock or random source of its own: ``time``,
+  ``datetime``, ``random`` and ``secrets`` are given to it, never imported.
 - **The engine never imports the conformance suite** (ADR-018): the suite is a
   development dependency, for the engine's tests only.
 
@@ -41,7 +45,7 @@ import pytest
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 PACKAGE = "openroi_llm"
 
-CORE_LAYERS = frozenset({"core", "providers", "usage", "config"})
+CORE_LAYERS = frozenset({"core", "providers", "usage", "config", "router"})
 FORBIDDEN_IN_CORE = ("openroi_llm.server", "uvicorn")
 FORBIDDEN_EVERYWHERE = ("openroi_llm_conformance",)
 FORBIDDEN_BY_LAYER = {
@@ -56,6 +60,17 @@ FORBIDDEN_BY_LAYER = {
         "uvicorn",
     ),
     "sink": ("openroi_llm.config", "openroi_llm.server", "uvicorn"),
+    "router": (
+        "openroi_llm.config",
+        "openroi_llm.providers",
+        "openroi_llm.usage",
+        "openroi_llm.logging",
+        "openroi_llm.sink",
+        "time",
+        "datetime",
+        "random",
+        "secrets",
+    ),
 }
 ONLY_ALLOWED_BY_MODULE = {"openroi_llm.steps": ("openroi_llm.core", "openroi_llm.usage")}
 YAML_MODULE = "openroi_llm.config._yaml"
@@ -194,6 +209,10 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
                 "import json\nfrom openroi_llm.core.steps import Pass\n"
                 "from openroi_llm.providers import openai\nfrom .logging import log_call\n"
             ),
+            "openroi_llm/router/health.py": (
+                "import time\nfrom random import random\nfrom ..config.model import Deployment\n"
+                "from openroi_llm.logging import log_call\nimport uvicorn\n"
+            ),
         },
     )
     assert violations(tmp_path) == {
@@ -235,6 +254,16 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
             "openroi_llm.logging",
             "openroi_llm.logging.log_call",
         ],
+        "openroi_llm/router/health.py": [
+            "time",
+            "random",
+            "random.random",
+            "openroi_llm.config.model",
+            "openroi_llm.config.model.Deployment",
+            "openroi_llm.logging",
+            "openroi_llm.logging.log_call",
+            "uvicorn",
+        ],
     }
 
 
@@ -248,6 +277,11 @@ def test_the_check_flags_planted_violations(tmp_path: Path) -> None:
         ("openroi_llm/server/app.py", "from openroi_llm.core.call import handle_call\n"),
         ("openroi_llm/core/text.py", "name = 'openroi_llm.server'\n"),
         ("openroi_llm/config/load.py", "from openroi_llm.core.secret import Secret\n"),
+        (
+            "openroi_llm/router/health.py",
+            "import hashlib\nimport hmac\n"
+            "from openroi_llm.core.secret import Secret\nfrom . import plan\n",
+        ),
         ("openroi_llm/config/_yaml.py", "import yaml\n"),
         ("openroi_llm/core/text.py", "import yamlish\nfrom openroi_llm.configs import x\n"),
         ("openroi_llm/core/call.py", "from openroi_llm.logging import log_call\n"),
