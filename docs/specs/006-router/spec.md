@@ -1,6 +1,6 @@
 # 006 — Router: retries, fallbacks and balancing
 
-**Status:** Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose thirteen open questions the General Manager answered with the recommended option each. It is executed after spec 005 closes (the order given on 2026-12-27), following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before last lists every departure.
+**Status:** In progress from 2026-12-29, on branch `feat/006-router`, one pull request per step of `implementation-plan.md`. Approved by the General Manager on 2026-12-28. Written that day from the Think in `think.md`, whose thirteen open questions the General Manager answered with the recommended option each. It is executed after spec 005 closes (the order given on 2026-12-27), following `implementation-plan.md`, and its versions follow that spec's. Where writing the contract showed that the Think was wrong or incomplete, this spec departs from it; the section before last lists every departure.
 
 **Packages:** `openroi-llm`, the engine, for the router, its configuration, the error table and the event; and `openroi-llm-conformance`, the suite, for one new case (ISO-9) and the engine's run with a router configuration.
 
@@ -137,6 +137,7 @@ The router has no random source and no clock of its own. Both are passed to it a
 - **A failure** that counts toward a pause adds to its entry. When an entry has `allowed_fails` failures within the last 60 s, it is paused for `cooldown_time` seconds; on a 429 or 503 whose `retry-after` is longer, for that, up to 300 s. The entry's failures are then cleared.
 - **A success** (an attempt the provider answered 2xx) clears the entry's failures.
 - **A pause ends** when its time has passed. Nothing is sent to test the deployment first: the next call that may use it does.
+- **During a pause** (a request sent before it began may still end), a failure neither counts nor lengthens it, and a success clears the failures but leaves the pause to run out. Chosen in step 1.
 - **Shared credentials (ADR-028).** Two tenants on one upstream credential have two entries. One tenant's failures pause that tenant only.
 - **The bound.** At most 10 000 entries. When a new entry is needed and the table is full, the entry with no pause and the oldest last failure is dropped; when every entry is paused, the one whose pause ends first.
 - **Per process.** Each process has its own table, empty at start. No store is shared.
