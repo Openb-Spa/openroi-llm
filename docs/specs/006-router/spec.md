@@ -111,7 +111,7 @@ For a call whose body names the model `M` after `before_call`:
 
 1. **The groups** are `M`, then the fallbacks of `M`, in order.
 2. **In each group** the deployments are ordered by the strategy. The group gets `1 + num_retries` attempts, taken in that order and wrapping around when it has fewer deployments than attempts.
-3. **Each attempt** runs the `deployment_chosen` steps for its deployment, then `credentials`, then sends the request. A refusal or a failure of either ends the call, as today, whatever attempts came before.
+3. **Each attempt** runs the `deployment_chosen` steps for its deployment, then `credentials`, then sends the request. A refusal or a failure of either ends the call, as today, whatever attempts came before. A refusal with 401 is allowed at every attempt, as ADR-030 allows it at these two points: it refuses the request of this attempt, which has not reached a provider, and the event's `attempts` shows the requests that came before it (spec 005 left this to this spec).
 4. **A paused deployment** is skipped without a request. The pause is known once `credentials` has given the credential, since an entry is keyed by it. A skip is not an attempt and uses none of the group's; a deployment skipped once stays skipped for the rest of the call, and a group whose every deployment is skipped is done.
 5. **The next attempt** is made when an attempt ends with a class the table retries. Within the group while it has attempts left; then in the next group; when no group is left, the call ends.
 6. **Waits.** None before an attempt on another deployment. Before an attempt on the deployment just tried, the engine waits the provider's `retry-after` when it gave one of at most 2 s, or else 0.5 s. When that deployment gave a `retry-after` over 2 s, it is not tried again in this call: the plan goes on with the next deployment of the group or, when there is none, the next group.
@@ -212,6 +212,7 @@ It needs the profile's `[shared_model]` and two tenants; otherwise it is `not_ap
 - **The call's own failures start a pause:** the rest of its plan skips that deployment.
 - **Some attempts made, the rest of the plan paused:** the client gets the last attempt's error, not `upstream_paused`.
 - **`deployment_chosen` refuses the fallback's deployment:** the call ends with `step_refused`, and `attempts` shows the attempts before it.
+- **`credentials_for` refuses with 401 at the second attempt:** the client gets the 401 `step_refused`; the first attempt's request is in `attempts`.
 - **A stream answered 200 that breaks:** `upstream_stream_error`, no attempt follows. A stream answered 503 before any event: retried.
 - **A plain 200 whose body times out:** retried. The provider may have charged the first attempt; `attempts` shows both.
 - **Two tenants on one shared credential, one failing:** only the failing tenant's entry is paused.
