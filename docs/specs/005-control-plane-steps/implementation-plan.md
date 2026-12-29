@@ -1,6 +1,6 @@
 # Implementation plan — 005 Steps for a control plane
 
-**Status:** Approved by the General Manager on 2026-12-28, with one pull request per step. No source code is written before this plan is committed (PAD §6).
+**Status:** Closed on 2026-12-29: steps 0 to 8 executed on branch `feat/005-control-plane-steps`, one pull request each (PRs 42 to 49, and the one that closes it). Approved by the General Manager on 2026-12-28, with one pull request per step. No source code was written before this plan was approved and committed (PAD §6).
 
 **Date:** 2026-12-28.
 

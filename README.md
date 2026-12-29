@@ -4,12 +4,12 @@ An LLM gateway engine: open and compatible with LiteLLM. A project by Sistemas O
 
 ## Status
 
-**The Constitution is in force, the conformance suite exists, and the engine runs with its extension points.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, runs operator steps at five points of a call with declared failure modes and time budgets, writes one event per call, and passes the conformance suite in CI, without steps and with them (specs 002 and 003).
+**The Constitution is in force, the conformance suite exists, and the engine runs with its extension points.** The engine forwards OpenAI-format calls to OpenAI-format providers for isolated tenants, runs operator steps at five points of a call with declared failure modes and time budgets, lets a control plane read the client headers it lists, answer without the provider and refuse with details, writes one event per call, and passes the conformance suite in CI, without steps and with them (specs 002, 003 and 005).
 
 - [`docs/Constitution.md`](docs/Constitution.md): the project's rules. Version 1.0, in force.
-- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts specs 002 and 003 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
+- [`docs/Architecture.md`](docs/Architecture.md): draft 0.1. The modules and contracts specs 002, 003 and 005 fixed (sections 1 and 2), decisions made (section 4) and pending decisions (section 5).
 - [`conformance/README.md`](conformance/README.md): the conformance suite, a separate package that checks tenant isolation, usage counting and declared failures of any OpenAI-compatible gateway. How to run it and how to write a target profile.
-- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, spec 003, the extension points, spec 004, the suite's verdicts, and spec 008, the overhead budget, are **Closed**.
+- [`docs/specs/README.md`](docs/specs/README.md): the spec index. Spec 001, the conformance suite and wire recordings, spec 002, the OpenAI-format pass-through engine, spec 003, the extension points, spec 004, the suite's verdicts, spec 005, the steps for a control plane, and spec 008, the overhead budget, are **Closed**.
 - [`PAD_AGENT_GUIDE.md`](PAD_AGENT_GUIDE.md): the working method, PAD (Portable Agentic Development).
 
 ## Goals
@@ -270,7 +270,7 @@ It starts a fake upstream and three engines on free loopback ports, with synthet
 
 ### Known limits
 
-The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec), [spec 003](docs/specs/003-extension-points/spec.md#open-items-after-this-spec)) list them. In short:
+The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open-items-after-this-spec), [spec 003](docs/specs/003-extension-points/spec.md#open-items-after-this-spec), [spec 005](docs/specs/005-control-plane-steps/spec.md#open-items-after-this-spec)) list them. In short:
 
 - **No retries or fallbacks.** Each call sends at most one request to the provider.
 - **No configuration reload.** The file is read once, at start.
@@ -280,7 +280,7 @@ The specs' open items ([spec 002](docs/specs/002-openai-passthrough/spec.md#open
 
 ## How work happens
 
-Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002, 003, 004 and 008 are closed.
+Work follows PAD. Every change starts from a spec in [`docs/specs/`](docs/specs/README.md), and code is written only under a spec whose status is **Approved**. Specs 001, 002, 003, 004, 005 and 008 are closed.
 
 ## License
 
