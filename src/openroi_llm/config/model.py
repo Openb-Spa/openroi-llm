@@ -138,3 +138,5 @@ class Config:
     limits: LimitsConfig
     http: HttpConfig
     steps: StepsConfig
+    client_headers: tuple[str, ...] = ()
+    """``openroi_llm.client_headers``: the request headers the steps may read (spec 005)."""

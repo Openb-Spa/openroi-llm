@@ -311,6 +311,47 @@ def test_a_stop_signal_stops_the_process_cleanly(
     assert [record["route"] for record in events(tmp_path)] == ["models"]
 
 
+# Client headers named in the configuration (spec 005).
+
+
+def test_the_client_headers_the_configuration_lists_reach_a_step_through_the_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environ(monkeypatch)
+    step_samples.HEADERS.seen.clear()
+
+    async def provider(received: Received, writer: asyncio.StreamWriter) -> None:
+        writer.write(response_bytes(200, b'{"id":"x","choices":[]}'))
+        await writer.drain()
+
+    async def scenario() -> tuple[int, list[str]]:
+        async with LocalServer(provider) as upstream:
+            config = write_config(
+                tmp_path,
+                [("m", "up-m", upstream.url + "/v1")],
+                steps={"before_call": ["tests.server.step_samples:HEADERS"]},
+                client_headers=["x-use-case", "x-end-user"],
+            )
+            async with (
+                running(config) as engine,
+                httpx.AsyncClient(base_url=engine.url, headers=AUTH) as client,
+            ):
+                answer = await client.post(
+                    "/v1/chat/completions",
+                    json=chat("m"),
+                    headers={"X-Use-Case": "Support Chat", "x-other": "not listed"},
+                )
+            (received,) = upstream.received
+            return answer.status_code, received.names
+
+    status, forwarded = asyncio.run(scenario())
+
+    assert status == 200
+    # HTTP names are case-insensitive: the server gives them lowercase, values as sent.
+    assert step_samples.HEADERS.seen == [{"x-use-case": "Support Chat"}]
+    assert "x-use-case" not in forwarded
+
+
 # Steps named in the configuration (spec 003).
 
 

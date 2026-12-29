@@ -64,6 +64,7 @@ from openroi_llm.core.event import (
     new_call_id,
     utc_now,
 )
+from openroi_llm.core.headers import NO_HEADERS, client_headers
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import (
     Accept,
@@ -163,6 +164,8 @@ class Engine:
     max_event_bytes: int = DEFAULT_MAX_EVENT_BYTES
     chains: ReadyChains = field(default_factory=ReadyChains)
     """The steps of version 2, by point. Each chain may be empty."""
+    client_headers: tuple[str, ...] = ()
+    """The request headers the steps may read (spec 005), checked at start."""
     endings: set[asyncio.Task[None]] = field(default_factory=set, repr=False, compare=False)
     """The ends of calls still running, for the stop to wait for."""
 
@@ -218,6 +221,7 @@ class _State:
     upstream_status: int | None = None
     upstream_headers_at: datetime | None = None
     first_content_at: datetime | None = None
+    client_headers: Mapping[str, str] = field(default=NO_HEADERS, repr=False)
     usage: UsageReading = NO_USAGE
     outcome: Outcome | None = None
 
@@ -465,6 +469,7 @@ async def _watched(
 ) -> None:
     """Run the call of a known tenant, watched, and record it on every exit."""
     scope = Scope()
+    state.client_headers = client_headers(engine.client_headers, request.headers)
     work = asyncio.create_task(
         _caught(_serve(engine, request, answer, state, route, tenant, scope))
     )
@@ -607,7 +612,9 @@ async def _record(
     try:
         if steps and state.route != "models":
             assert state.route is not None, "a tenant is known only once the route is"
-            view = CallView(state.call_id, tenant, state.route, state.stream, scope)
+            view = CallView(
+                state.call_id, tenant, state.route, state.stream, scope, state.client_headers
+            )
             seen = _built(state, tenant, ended_at).as_event()
             try:
                 await run_call_end(steps, view, seen, state.steps)
@@ -665,7 +672,7 @@ async def _serve(
     # Until ``before_call`` has run, the event names the model the client asked for.
     state.upstream = engine.deployments.get(model)
     state.model = model if state.upstream is not None else None
-    view = CallView(state.call_id, tenant, route, stream, scope)
+    view = CallView(state.call_id, tenant, route, stream, scope, state.client_headers)
     chains = engine.chains
     try:
         body, _ = await run_before_call(

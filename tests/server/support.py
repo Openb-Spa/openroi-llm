@@ -40,6 +40,7 @@ def write_config(
     level: str = "INFO",
     event_format: str = "event",
     steps: Mapping[str, object] | None = None,
+    client_headers: list[str] | None = None,
 ) -> Path:
     """A configuration of ``(client model, upstream model, api_base)``, two tenants."""
     config: dict[str, Any] = {
@@ -71,6 +72,8 @@ def write_config(
     }
     if steps is not None:
         config["openroi_llm"]["steps"] = dict(steps)
+    if client_headers is not None:
+        config["openroi_llm"]["client_headers"] = client_headers
     path = directory / "engine.yaml"
     path.write_text(json.dumps(config, indent=2), encoding="utf-8")
     return path

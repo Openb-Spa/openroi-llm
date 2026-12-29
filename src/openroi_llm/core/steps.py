@@ -47,6 +47,7 @@ from types import MappingProxyType
 from typing import Final, Literal, NoReturn, Protocol, cast, final
 
 from openroi_llm.core.errors import is_refusal_status, is_step_code, is_step_details
+from openroi_llm.core.headers import NO_HEADERS
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.tenant import TenantContext
 from openroi_llm.usage.counters import Counters
@@ -146,13 +147,18 @@ class Scope(MutableMapping[str, object]):
 
 @dataclass(frozen=True, slots=True)
 class CallView:
-    """What every step of version 2 learns of the call. Read-only, but for the scope."""
+    """What every step of version 2 learns of the call. Read-only, but for the scope.
+
+    ``headers`` holds the values of the client headers the configuration lists
+    (spec 005), read-only; it is empty when none is listed or sent.
+    """
 
     call_id: str
     tenant: TenantContext
     route: Route
     stream: bool
     scope: MutableMapping[str, object] = field(default_factory=Scope, repr=False, compare=False)
+    headers: Mapping[str, str] = field(default=NO_HEADERS, repr=False, compare=False)
 
 
 # The results: a closed set. Their ``repr`` shows no value, since a value may be

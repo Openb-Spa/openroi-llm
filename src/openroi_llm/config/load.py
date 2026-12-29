@@ -39,6 +39,7 @@ from openroi_llm.config.model import (
     Tenant,
 )
 from openroi_llm.core.event import EVENT_FORMATS
+from openroi_llm.core.headers import CLIENT_HEADERS_MAX, is_engine_header, is_header_name
 from openroi_llm.core.secret import Secret
 from openroi_llm.core.steps import POINTS, STEP_REFERENCE
 from openroi_llm.core.tenant import is_tenant_name
@@ -227,7 +228,7 @@ class _Reader:
             top["openroi_llm"],
             "openroi_llm",
             required=("config_version", "events"),
-            optional=("tenants", "logging", "limits", "http", "steps"),
+            optional=("tenants", "logging", "limits", "http", "steps", "client_headers"),
         )
         version = section["config_version"]
         if type(version) is not int or version != CONFIG_VERSION:
@@ -243,6 +244,7 @@ class _Reader:
             limits=self._limits(section.get("limits", {})),
             http=self._http(section.get("http", {})),
             steps=steps,
+            client_headers=self._client_headers(section.get("client_headers", [])),
         )
 
     def _model_list(self, value: object) -> dict[str, Deployment]:
@@ -491,6 +493,29 @@ class _Reader:
             self._fail(f"{where}.level", "must be DEBUG, INFO, WARNING, ERROR or CRITICAL")
         path = self._path(fields["path"], f"{where}.path") if "path" in fields else None
         return LoggingConfig(path=path, level=level)
+
+    def _client_headers(self, value: object) -> tuple[str, ...]:
+        where = "openroi_llm.client_headers"
+        if not isinstance(value, list):
+            self._fail(where, "must be a list")
+        if len(value) > CLIENT_HEADERS_MAX:
+            self._fail(where, f"must list at most {CLIENT_HEADERS_MAX} headers")
+        names: list[str] = []
+        for index, name in enumerate(cast("list[object]", value)):
+            at = f"{where}[{index}]"
+            if not is_header_name(name):
+                self._fail(
+                    at,
+                    "must be a header name: 1 to 64 lowercase letters, digits and '-', "
+                    "starting with a letter",
+                )
+            assert isinstance(name, str)
+            if is_engine_header(name):
+                self._fail(at, f'"{name}" is a header the engine owns; a step cannot read it')
+            if name in names:
+                self._fail(at, f"repeats {where}[{names.index(name)}]")
+            names.append(name)
+        return tuple(names)
 
     def _limits(self, value: object) -> LimitsConfig:
         where = "openroi_llm.limits"
