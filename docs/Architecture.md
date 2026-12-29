@@ -8,19 +8,19 @@ Describes modules, contracts, critical flows and the registry of structural deci
 
 `openroi-llm` is an LLM gateway engine: open and compatible with LiteLLM (ADR-001). In its first phase it is an engine for those who bring their own control plane (ADR-005). OpenROI, by Openb, is its first intended consumer.
 
-Dependency rule: arrows point toward `core/`'s types, never from them outward. As specs 002 and 003 built it, `errors`, `secret` and `tenant` import nothing outside `core/`, and `steps` and `event` use `usage/`'s counters only; `providers/` builds on `core/`, and `usage/` imports nothing from the engine. The call function, `core/call.py`, composes `providers/`, `usage/` and the logging module, and nothing reaches back to it.
+Dependency rule: arrows point toward `core/`'s types, never from them outward. As specs 002, 003 and 005 built it, `errors`, `headers`, `secret` and `tenant` import nothing outside `core/`, and `steps` and `event` use `usage/`'s counters only; `providers/` builds on `core/`, and `usage/` imports nothing from the engine. The call function, `core/call.py`, composes `providers/`, `usage/` and the logging module, and nothing reaches back to it.
 
 | Module | Responsibility | Depends on | Status |
 |---|---|---|---|
-| `core/` | The call function, `handle_call` (`call.py`): routes, order of checks, pass-through, streaming, step chains, every exit. The error table (`errors.py`), the steps contract and its built-in steps (`steps.py`, `builtin_steps.py`, `step_loading.py`), the per-call event (`event.py`), secrets and tenant names. No external dependencies | `errors`, `secret`, `tenant`: nothing. `steps`, `event`: `usage/`. The call function: `providers/`, `usage/`, the logging module | Fixed by specs 002 and 003 |
+| `core/` | The call function, `handle_call` (`call.py`): routes, order of checks, pass-through, streaming, step chains, every exit. The error table (`errors.py`), the steps contract and its built-in steps (`steps.py`, `builtin_steps.py`, `step_loading.py`), the per-call event (`event.py`), the client headers a step may read (`headers.py`), secrets and tenant names. No external dependencies | `errors`, `headers`, `secret`, `tenant`: nothing. `steps`, `event`: `usage/`. The call function: `providers/`, `usage/`, the logging module | Fixed by specs 002, 003 and 005 |
 | `providers/` | Adapters per wire format. In spec 002: OpenAI pass-through (`openai.py`) and one HTTP client per tenant and origin (`http.py`). Anthropic and Gemini later. The adapter interface is internal until the second adapter (ADR-003) | `core/`, `httpx` | Fixed by spec 002 for OpenAI |
 | `router/` | Attempt plan, retries, fallbacks and load balancing. Health per credential and per tenant | `core/` | Tentative: no module yet |
 | `usage/` | Disjoint counters from the provider's usage block, kept beside it (`counters.py`); stream events read as server-sent events (`sse.py`) | — | Fixed by spec 002 |
-| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002, 003 and 004 |
+| `config/` | Loading, strict, from one YAML file with a subset of `litellm_config.yaml` (`load.py`, `model.py`); the one module that imports `yaml` (`_yaml.py`). No reload yet | `core/`, the logging module (its levels), `PyYAML` | Fixed by specs 002, 003, 004 and 005 |
 | `server/` | The ASGI application, no framework (`app.py`): bytes between the ASGI server and `handle_call`. The start command, `python -m openroi_llm serve` (`start.py`), the one module that imports `uvicorn`; its listening socket gives every accepted connection `TCP_NODELAY` (outside Windows, ADR-029) | All of the above, `uvicorn` | Fixed by specs 002, 003 and 008 |
-| `steps.py` | The public names a step's author imports (`openroi_llm.steps`) | `core/`, `usage/` | Fixed by spec 003 |
+| `steps.py` | The public names a step's author imports (`openroi_llm.steps`) | `core/`, `usage/` | Fixed by specs 003 and 005 |
 | `sink.py` | The event file: JSON Lines, a bounded queue, a writer thread, drained at stop | `core/` (the event), the logging module | Fixed by spec 002 |
-| `logging.py` | Metadata-only logging: one function per log event, JSON lines, third-party records without their message | `core/` (the error table) | Fixed by specs 002 and 003 |
+| `logging.py` | Metadata-only logging: one function per log event, JSON lines, third-party records without their message | `core/` (the error table) | Fixed by specs 002, 003 and 005 |
 
 `core/`, `providers/`, `usage/` and `config/` never import `server/` or `uvicorn`, the logging module and the sink never import `config/`, and `steps.py` imports only `core/` and `usage/` (spec 002, business rule 7; ADR-025); `tests/test_boundaries.py` enforces every rule.
 
@@ -34,7 +34,7 @@ Outside the core, as separate packages:
 
 ## 2. Key contracts
 
-Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Spec 003 fixed version 2 of the steps, the per-call event and the logging, added `step_refused` to version 1 of the error table and the step chains and `observation-v2` to version 1 of the configuration, and added version 2 of the conformance suite's profile, observation schema and case catalog (ERR-6). Spec 004 added version 3 of the conformance suite's case catalog and target profile and version 2 of its report (ADR-027), and widened version 1 of the configuration so tenants may share an upstream credential value (ADR-028). Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
+Each one is fixed in its spec. Spec 002 fixed version 1 of seven contracts: the client API, the error table, the pass-through, the steps, the per-call event, the configuration and the logging. Spec 003 fixed version 2 of the steps, the per-call event and the logging, added `step_refused` to version 1 of the error table and the step chains and `observation-v2` to version 1 of the configuration, and added version 2 of the conformance suite's profile, observation schema and case catalog (ERR-6). Spec 004 added version 3 of the conformance suite's case catalog and target profile and version 2 of its report (ADR-027), and widened version 1 of the configuration so tenants may share an upstream credential value (ADR-028). Spec 005 extended version 2 of the steps compatibly (client headers, answers without the provider, `credentials_for`, 401 and details; ADR-030), added 401 and `step_details` to version 1 of the error table and `client_headers` to version 1 of the configuration, and fixed version 3 of the per-call event and the logging (ADR-031). Each carries a version number, and an incompatible change bumps it and needs an ADR (Constitution §2).
 
 ### 2.1 Client API
 
@@ -53,7 +53,7 @@ Authentication, before the call, deployment chosen, after the call, error and st
 
 **Version 2** (ADR-025, spec 003) adds five points, each a chain of steps run in order and empty by default: `before_call`, `deployment_chosen`, `after_call`, `stream` (with `stream_end`) and `call_end`, which takes the place of the error point and runs on every exit after the answer has ended. Steps return a closed set of results (`Pass`, `Replace`, `ReplaceEvents` or `Refuse`), share one per-call scope that the engine never reads, and declare `open` or `closed` (`authenticate` and `credentials` are closed only; `call_end` is open only; the configuration may only tighten `open` to `closed`). The public module `openroi_llm.steps` holds the names a step's author imports. Version 1 steps load and work unchanged.
 
-Version 2 is extended by ADR-030 (spec 005): client headers the operator lists, an answer from `before_call` without the provider, `credentials_for` with the call, and refusals with 401 and details. It is decided and not built yet.
+Version 2 is extended by ADR-030 (spec 005): client headers the operator lists, an answer from `before_call` without the provider, `credentials_for` with the call, and refusals with 401 and details. Built in spec 005.
 
 ### 2.3 Provider adapter interface
 
@@ -72,7 +72,7 @@ One versioned event per call, sent to a destination the operator configures. Met
 
 **Version 2** of the event and of the log (ADR-026, spec 003) is what the engine writes. Built after `call_end` has run, it adds `steps` (one counted entry per step and result that did not simply pass), `step_seconds` (the seconds spent in the steps of each point) and a widened `failed_step` (`credentials`, or `point[position]`). The sink writes `event` (version 2), `observation-v2` (with `step_failures`, for ERR-6) or `observation-v1` (unchanged).
 
-Version 3 of the event and of the log (ADR-031, spec 005) adds `answered`, `step_details` and `first_content_at`. It is decided and not built yet: the engine writes version 2.
+Version 3 of the event and of the log (ADR-031, spec 005) adds `answered`, `step_details` and `first_content_at`. It is what the engine writes, since spec 005: the sink's `event` format writes version 3, and `observation-v1` and `observation-v2` are unchanged.
 
 ### 2.5 Configuration
 
@@ -82,7 +82,7 @@ Reads a documented subset of `litellm_config.yaml`: the model list, the router p
 - **What it holds.** `model_list`, whose entries hold `model_name` and `litellm_params` with `model`, `api_base` and `timeout`. The engine's own settings sit under `openroi_llm`: tenants, events (`event`, `observation-v1` or `observation-v2`), logging, limits, http and steps (`authenticate`, `credentials`, and a list of `package.module:name` or `{ref, failure_mode: closed}` entries for each of the five points of version 2).
 - **Credentials** are written only as `os.environ/NAME`. Client credentials are never shared between tenants or used as upstream credentials; tenants may share an upstream credential value (ADR-028).
 - **The loader is strict.** An unknown key, or a LiteLLM section the engine does not read (`router_settings` among them), stops the start. The router parameters come with the router spec.
-- **Client headers** (ADR-030, spec 005): an optional `client_headers` list names the request headers the steps may read. Decided and not built yet.
+- **Client headers** (ADR-030, spec 005): an optional `client_headers` list of up to 32 names: the request headers the steps may read. Built in spec 005.
 
 ### 2.6 Python library
 
